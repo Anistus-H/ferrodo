@@ -1,0 +1,34 @@
+[package]
+name = "ferrodo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A fast, local-first todo manager for the terminal (CLI + TUI)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+keywords = ["todo", "tui", "cli", "productivity", "tasks"]
+categories = ["command-line-utilities"]
+# repository = ""  # set when the GitHub repository is created
+publish = false # remove when the first release is ready
+
+[[bin]]
+name = "fdo"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+mod_module_files = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

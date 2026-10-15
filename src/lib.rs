@@ -1,0 +1,4 @@
+//! ferrodo: a local-first todo manager for the terminal.
+//!
+//! The `fdo` binary is a thin front end over this library, so the CLI, the
+//! TUI and the integration tests all share the same engine.
