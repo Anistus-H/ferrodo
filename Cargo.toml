@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["todo", "tui", "cli", "productivity", "tasks"]
 categories = ["command-line-utilities"]
-# repository = ""  # set when the GitHub repository is created
+repository = "https://github.com/Anistus-H/ferrodo"
 publish = false # remove when the first release is ready
 
 [[bin]]
