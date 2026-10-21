@@ -1,0 +1,28 @@
+# cargo-deny: checks every dependency for security advisories, license
+# problems, banned/duplicate crates and untrusted sources.
+# Run locally with `cargo deny check`. Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+# Known vulnerabilities and unmaintained crates are errors by default.
+yanked = "deny"
+
+[licenses]
+# Only these licenses may appear anywhere in the dependency tree.
+# Add one here only after checking it is compatible with MIT OR Apache-2.0.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0", # unicode-ident (via thiserror's proc macros)
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

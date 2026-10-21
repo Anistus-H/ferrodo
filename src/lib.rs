@@ -2,3 +2,7 @@
 //!
 //! The `fdo` binary is a thin front end over this library, so the CLI, the
 //! TUI and the integration tests all share the same engine.
+
+pub mod error;
+
+pub use error::{Error, Result};
