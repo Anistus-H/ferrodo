@@ -61,3 +61,25 @@ jobs:
 
       - name: Check
         run: cargo +1.85 check --locked
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-deny reads the dependency graph through cargo, so it needs the
+      # pinned toolchain like the other jobs.
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      # Downloads the prebuilt cargo-deny release binary (seconds, no Docker).
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        with:
+          tool: cargo-deny@0.20.2
+
+      # Advisories, licenses, bans and sources, as configured in deny.toml.
+      - name: Check dependencies
+        run: cargo deny --locked check

@@ -1,0 +1,238 @@
+//! The crate-wide error type and its mapping to process exit codes.
+//!
+//! Every fallible function in ferrodo returns [`Result`]. Each [`Error`]
+//! variant knows which exit code the `fdo` binary should end with, and may
+//! carry a hint telling the user what to do next.
+//!
+//! Message style: the message says what went wrong (lowercase, no trailing
+//! period); the hint, if any, says what to do about it.
+
+use std::io;
+
+/// Result type used throughout ferrodo; the error defaults to [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Every way a ferrodo operation can fail.
+///
+/// Variants are grouped by the exit code they map to (see [`Error::exit_code`]).
+/// New variants are added alongside the code that needs them.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    // ---- runtime errors: exit code 1 -------------------------------------
+    /// An I/O operation failed. `context` says what was being done
+    /// (for example `"cannot create data directory /home/me/.local/share/ferrodo"`).
+    #[error("{context}")]
+    Io {
+        /// What ferrodo was trying to do when the I/O error happened.
+        context: String,
+        /// The underlying operating-system error.
+        #[source]
+        source: io::Error,
+    },
+
+    // ---- usage and parse errors: exit code 2 -----------------------------
+    /// A token in quick-add, edit-modifier or filter input is malformed,
+    /// for example the date in `due:frday`.
+    #[error("invalid {what} \"{value}\" in \"{token}\"")]
+    InvalidToken {
+        /// What kind of value was expected, e.g. `"date"` or `"priority"`.
+        what: &'static str,
+        /// The part of the token that is wrong, e.g. `"frday"`.
+        value: String,
+        /// The whole token as the user typed it, e.g. `"due:frday"`.
+        token: String,
+        /// Examples of valid values, shown as the hint.
+        expected: &'static str,
+    },
+
+    /// The task title is empty after removing projects, tags and modifiers.
+    #[error("title is empty")]
+    EmptyTitle,
+
+    // ---- not found: exit code 3 ------------------------------------------
+    /// No live task has this short ID.
+    #[error("task {id} not found")]
+    TaskNotFound {
+        /// The short ID the user asked for.
+        id: u64,
+    },
+
+    // ---- refused: exit code 4 --------------------------------------------
+    /// The operation is allowed, but only when confirmed with a flag such as
+    /// `--force` or `--yes`.
+    #[error("{reason}")]
+    Refused {
+        /// Why it was refused, e.g. `"task 4 has 2 open subtasks"`.
+        reason: String,
+        /// How to go ahead anyway, e.g. `"use --force to complete them too"`.
+        hint: &'static str,
+    },
+}
+
+impl Error {
+    /// The process exit code the `fdo` binary ends with for this error.
+    ///
+    /// | Code | Meaning |
+    /// |------|---------|
+    /// | 1 | runtime error (I/O, database, config) |
+    /// | 2 | usage or parse error |
+    /// | 3 | task ID not found |
+    /// | 4 | refused; needs `--force` or `--yes` |
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Io { .. } => 1,
+            Self::InvalidToken { .. } | Self::EmptyTitle => 2,
+            Self::TaskNotFound { .. } => 3,
+            Self::Refused { .. } => 4,
+        }
+    }
+
+    /// A suggestion for what the user can do next, if there is one.
+    #[must_use]
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            Self::InvalidToken { expected, .. } => Some(expected),
+            Self::Refused { hint, .. } => Some(hint),
+            Self::Io { .. } | Self::EmptyTitle | Self::TaskNotFound { .. } => None,
+        }
+    }
+
+    /// The full text to print on stderr: `error: <message>`, the chain of
+    /// underlying causes joined with `": "`, and an optional `hint:` line.
+    #[must_use]
+    pub fn report(&self) -> String {
+        let mut text = format!("error: {self}");
+
+        // Walk the chain of causes, e.g. the io::Error behind an Io variant.
+        let mut cause = std::error::Error::source(self);
+        while let Some(err) = cause {
+            text.push_str(": ");
+            text.push_str(&err.to_string());
+            cause = err.source();
+        }
+
+        if let Some(hint) = self.hint() {
+            text.push_str("\nhint: ");
+            text.push_str(hint);
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn io_error() -> Error {
+        Error::Io {
+            context: "cannot open database /tmp/x.db".to_string(),
+            source: io::Error::new(io::ErrorKind::PermissionDenied, "permission denied"),
+        }
+    }
+
+    fn invalid_date() -> Error {
+        Error::InvalidToken {
+            what: "date",
+            value: "frday".to_string(),
+            token: "due:frday".to_string(),
+            expected: "try: today, tomorrow, mon..sun, +3d, 2026-10-20",
+        }
+    }
+
+    fn refused() -> Error {
+        Error::Refused {
+            reason: "task 4 has 2 open subtasks".to_string(),
+            hint: "use --force to complete them too",
+        }
+    }
+
+    #[test]
+    fn exit_codes_match_the_documented_table() {
+        assert_eq!(io_error().exit_code(), 1);
+        assert_eq!(invalid_date().exit_code(), 2);
+        assert_eq!(Error::EmptyTitle.exit_code(), 2);
+        assert_eq!(Error::TaskNotFound { id: 12 }.exit_code(), 3);
+        assert_eq!(refused().exit_code(), 4);
+    }
+
+    #[test]
+    fn messages_say_what_went_wrong() {
+        assert_eq!(
+            invalid_date().to_string(),
+            r#"invalid date "frday" in "due:frday""#
+        );
+        assert_eq!(Error::EmptyTitle.to_string(), "title is empty");
+        assert_eq!(
+            Error::TaskNotFound { id: 12 }.to_string(),
+            "task 12 not found"
+        );
+        assert_eq!(refused().to_string(), "task 4 has 2 open subtasks");
+    }
+
+    #[test]
+    fn io_message_excludes_the_cause_so_it_is_not_printed_twice() {
+        // The cause is reachable through source(); report() appends it once.
+        let err = io_error();
+        assert_eq!(err.to_string(), "cannot open database /tmp/x.db");
+        assert!(std::error::Error::source(&err).is_some());
+    }
+
+    #[test]
+    fn hints_are_present_only_where_there_is_something_to_suggest() {
+        assert_eq!(
+            invalid_date().hint(),
+            Some("try: today, tomorrow, mon..sun, +3d, 2026-10-20")
+        );
+        assert_eq!(refused().hint(), Some("use --force to complete them too"));
+        assert_eq!(io_error().hint(), None);
+        assert_eq!(Error::EmptyTitle.hint(), None);
+        assert_eq!(Error::TaskNotFound { id: 1 }.hint(), None);
+    }
+
+    #[test]
+    fn report_appends_the_cause_chain() {
+        assert_eq!(
+            io_error().report(),
+            "error: cannot open database /tmp/x.db: permission denied"
+        );
+    }
+
+    #[test]
+    fn report_walks_every_level_of_a_deep_cause_chain() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("disk quota exceeded")]
+        struct Inner;
+
+        #[derive(Debug, thiserror::Error)]
+        #[error("write failed")]
+        struct Middle(#[source] Inner);
+
+        // io::Error shows Middle's message and returns Middle's source (Inner),
+        // giving the chain: Io -> "write failed" -> "disk quota exceeded".
+        let err = Error::Io {
+            context: "cannot save task".to_string(),
+            source: io::Error::other(Middle(Inner)),
+        };
+        assert_eq!(
+            err.report(),
+            "error: cannot save task: write failed: disk quota exceeded"
+        );
+    }
+
+    #[test]
+    fn report_adds_a_hint_line() {
+        assert_eq!(
+            refused().report(),
+            "error: task 4 has 2 open subtasks\nhint: use --force to complete them too"
+        );
+    }
+
+    #[test]
+    fn report_without_cause_or_hint_is_a_single_line() {
+        assert_eq!(
+            Error::TaskNotFound { id: 7 }.report(),
+            "error: task 7 not found"
+        );
+    }
+}
