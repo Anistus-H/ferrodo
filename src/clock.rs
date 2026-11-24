@@ -22,7 +22,10 @@ const NOW_VAR: &str = "FERRODO_NOW";
 const NOW_EXPECTED: &str = "use an RFC 3339 timestamp, e.g. 2026-10-09T10:00:00Z";
 
 /// A source of the current instant and the current local date.
-pub trait Clock {
+///
+/// `Debug + Send + Sync` are required so a `Box<dyn Clock>` can sit inside
+/// structs that derive `Debug` and be shared with other threads.
+pub trait Clock: std::fmt::Debug + Send + Sync {
     /// The current instant.
     fn now(&self) -> Timestamp;
 
@@ -113,9 +116,17 @@ mod tests {
         s.parse().unwrap()
     }
 
-    fn tz(name: &str) -> TimeZone {
-        TimeZone::get(name).unwrap()
+    /// A timezone from a POSIX TZ rule, so tests don't need the system's
+    /// timezone database (build sandboxes often have none). Note the POSIX
+    /// sign is inverted: `IST-5:30` means UTC+05:30.
+    fn tz(posix_rule: &str) -> TimeZone {
+        TimeZone::posix(posix_rule).unwrap()
     }
+
+    /// India: UTC+05:30 all year.
+    const KOLKATA: &str = "IST-5:30";
+    /// US Eastern: UTC-05:00, UTC-04:00 in summer (same rules as `America/New_York`).
+    const NEW_YORK: &str = "EST5EDT,M3.2.0,M11.1.0";
 
     #[test]
     fn fixed_clock_returns_the_given_instant() {
@@ -132,7 +143,7 @@ mod tests {
             date(2026, 10, 9)
         );
         assert_eq!(
-            FixedClock::new(instant, tz("Asia/Kolkata")).today(),
+            FixedClock::new(instant, tz(KOLKATA)).today(),
             date(2026, 10, 10)
         );
     }
@@ -140,7 +151,7 @@ mod tests {
     #[test]
     fn today_can_be_the_previous_day_west_of_utc() {
         // 02:00 UTC is still 22:00 the evening before in New York (UTC-04:00).
-        let clock = FixedClock::new(ts("2026-10-10T02:00:00Z"), tz("America/New_York"));
+        let clock = FixedClock::new(ts("2026-10-10T02:00:00Z"), tz(NEW_YORK));
         assert_eq!(clock.today(), date(2026, 10, 9));
     }
 
@@ -151,6 +162,16 @@ mod tests {
             elapsed >= SignedDuration::ZERO && elapsed < SignedDuration::from_secs(1),
             "clock is off from real time by {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn boxed_clocks_can_be_debugged_and_shared_across_threads() {
+        // Compiles only if every `Box<dyn Clock>` is Debug + Send + Sync,
+        // so structs holding one can derive Debug and move between threads.
+        fn assert_bounds<T: std::fmt::Debug + Send + Sync + ?Sized>(_: &T) {}
+        let clock: Box<dyn Clock> = Box::new(SystemClock);
+        assert_bounds(&clock);
+        assert_eq!(format!("{clock:?}"), "SystemClock");
     }
 
     #[test]
