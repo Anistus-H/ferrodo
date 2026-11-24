@@ -12,6 +12,10 @@
 
 mod ids;
 mod name;
+mod priority;
+mod status;
 
 pub use ids::{ProjectId, ShortId, TagId, TaskId};
 pub use name::{ProjectName, TagName};
+pub use priority::Priority;
+pub use status::Status;
