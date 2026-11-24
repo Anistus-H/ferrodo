@@ -6,6 +6,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -184,14 +185,11 @@ fn backup(path: &Path, old: u32) -> Result<()> {
         .open(&target)
         .map_err(io_error)?;
 
-    let Some(target_text) = target.to_str() else {
-        return Err(io_error(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path is not valid UTF-8",
-        )));
-    };
-    let copied =
-        Connection::open(path).and_then(|reader| reader.execute("VACUUM INTO ?1", [target_text]));
+    // The path goes in as raw bytes, so any Linux path works, including ones
+    // that are not valid UTF-8.
+    let target_bytes = target.as_os_str().as_bytes();
+    let copied = super::connect(path)
+        .and_then(|reader| reader.execute("VACUUM INTO CAST(?1 AS TEXT)", [target_bytes]));
     if let Err(source) = copied {
         // Don't leave an empty or partial file that looks like a backup.
         let _ = fs::remove_file(&target);
@@ -397,6 +395,22 @@ mod tests {
         let mut conn = v1_with_a_project(&path);
         migrate(&mut conn, &path, FAKE).unwrap();
         assert_eq!(version(&conn), 2);
+        let old = Connection::open(backup_of(&path, 1)).unwrap();
+        assert_eq!(version(&old), 1);
+    }
+
+    #[test]
+    fn non_utf8_path_gets_a_backup() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(OsStr::from_bytes(b"caf\xe9")); // Latin-1 "café"
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("ferrodo.db");
+
+        let mut conn = v1_with_a_project(&path);
+        migrate(&mut conn, &path, FAKE).unwrap();
         let old = Connection::open(backup_of(&path, 1)).unwrap();
         assert_eq!(version(&old), 1);
     }

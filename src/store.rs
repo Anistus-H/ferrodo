@@ -2,14 +2,14 @@
 
 mod migrations;
 
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 pub use migrations::SCHEMA_VERSION;
 
@@ -34,8 +34,9 @@ impl Store {
     /// - Missing directories are created readable only by the user (`0700`),
     ///   and a new database file likewise (`0600`). Existing ones keep their
     ///   permissions.
-    /// - Every connection uses foreign keys, `synchronous=NORMAL`, WAL mode
-    ///   and waits up to 5 seconds for another process's lock.
+    /// - Every connection uses foreign keys, WAL mode with
+    ///   `synchronous=NORMAL` (`FULL` on a filesystem that can't do WAL), and
+    ///   waits up to 5 seconds for another process's lock.
     /// - Another program's SQLite file, and a database written by a newer
     ///   `fdo`, are refused before anything is written to them.
     /// - Before an existing database is migrated, a backup
@@ -54,11 +55,9 @@ impl Store {
             context: format!("cannot open database {}", path.display()),
             source,
         };
-        let mut conn = Connection::open(path).map_err(open_error)?;
+        let mut conn = connect(path).map_err(open_error)?;
         conn.busy_timeout(LOCK_WAIT).map_err(open_error)?;
         conn.pragma_update(None, "foreign_keys", "ON")
-            .map_err(open_error)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(open_error)?;
 
         // Refuse other programs' databases and newer schemas before anything
@@ -76,7 +75,9 @@ impl Store {
             });
         }
 
-        enable_wal(&conn).map_err(open_error)?;
+        let journal_mode = enable_wal(&conn).map_err(open_error)?;
+        conn.pragma_update(None, "synchronous", synchronous_for(&journal_mode))
+            .map_err(open_error)?;
         if version < SCHEMA_VERSION {
             migrations::migrate(&mut conn, path, migrations::MIGRATIONS)?;
         }
@@ -96,8 +97,23 @@ impl Store {
     }
 }
 
+/// Opens a connection to an existing database file.
+///
+/// Unlike rusqlite's default, SQLite may not create the file (that is done
+/// by [`create_private_file`], with private permissions) and may not read a
+/// path starting with `file:` as a URI.
+fn connect(path: &Path) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+}
+
 /// Creates the database file's directory (`0700`) and the file itself
 /// (`0600`) if they don't exist yet. Existing ones are left as they are.
+///
+/// Symlinks are followed: a link to a file that doesn't exist yet gets its
+/// target created, privately.
 fn create_private_file(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         // `recursive` succeeds for a directory that already exists and only
@@ -112,19 +128,27 @@ fn create_private_file(path: &Path) -> Result<()> {
             })?;
     }
 
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        // Already exists (maybe created a moment ago by another `fdo`): fine.
+    let create_error = |source| Error::Io {
+        context: format!("cannot create database file {}", path.display()),
+        source,
+    };
+    // `metadata` follows symlinks, so a dangling link counts as missing.
+    match fs::metadata(path) {
         Ok(_) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(source) => Err(Error::Io {
-            context: format!("cannot create database file {}", path.display()),
-            source,
-        }),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            // Not `create_new`: that refuses to follow a symlink. Two `fdo`s
+            // creating the file at the same moment is fine; nothing is
+            // truncated.
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path)
+                .map(drop)
+                .map_err(create_error)
+        }
+        Err(err) => Err(create_error(err)),
     }
 }
 
@@ -141,6 +165,17 @@ fn is_ferrodo_or_empty(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(app_id == 0 && user_version(conn)? == 0 && objects == 0)
 }
 
+/// The `synchronous` setting that is safe with `journal_mode`: `NORMAL` is
+/// crash-safe in WAL mode, but in rollback-journal modes it can corrupt the
+/// database on power loss, so they get `FULL`.
+fn synchronous_for(journal_mode: &str) -> &'static str {
+    if journal_mode.eq_ignore_ascii_case("wal") {
+        "NORMAL"
+    } else {
+        "FULL"
+    }
+}
+
 /// The schema version stored in the database header.
 fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
@@ -152,13 +187,15 @@ fn user_version(conn: &Connection) -> rusqlite::Result<u32> {
 /// if another connection holds a lock (it does not use the busy timeout), so
 /// it is retried for up to [`LOCK_WAIT`]. A filesystem that can't do WAL
 /// leaves the database in its old mode; that is accepted.
-fn enable_wal(conn: &Connection) -> rusqlite::Result<()> {
+///
+/// Returns the journal mode now in effect (`"wal"` normally).
+fn enable_wal(conn: &Connection) -> rusqlite::Result<String> {
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         match conn
             .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
         {
-            Ok(_mode) => return Ok(()),
+            Ok(mode) => return Ok(mode),
             Err(err)
                 if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
                     && Instant::now() < deadline =>
@@ -447,5 +484,26 @@ mod tests {
         let path = tmp.path().join("tâches").join("it's").join("ferrodo.db");
         let store = Store::open(&path).unwrap();
         assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn dangling_symlink_target_is_created_private() {
+        // e.g. ~/.local/share/ferrodo/ferrodo.db -> ~/Sync/ferrodo.db
+        // before the first run.
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("synced.db");
+        let link = tmp.path().join("ferrodo.db");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        Store::open(&link).unwrap();
+        assert_eq!(mode(&target), 0o600);
+    }
+
+    #[test]
+    fn synchronous_is_full_without_wal() {
+        // WAL makes NORMAL safe; the rollback journal needs FULL.
+        assert_eq!(synchronous_for("wal"), "NORMAL");
+        assert_eq!(synchronous_for("delete"), "FULL");
+        assert_eq!(synchronous_for("truncate"), "FULL");
     }
 }

@@ -7,6 +7,7 @@
 //! Message style: the message says what went wrong (lowercase, no trailing
 //! period); the hint, if any, says what to do about it.
 
+use std::fmt::Write as _;
 use std::io;
 
 /// Result type used throughout ferrodo; the error defaults to [`Error`].
@@ -159,18 +160,20 @@ impl Error {
         let mut text = format!("error: {self}");
 
         // Walk the chain of causes, e.g. the io::Error behind an Io variant.
-        // A cause that only repeats the previous message with a prefix (such
-        // as rusqlite's "Error code 26: file is not a database" after "file is
-        // not a database") adds nothing and is skipped.
-        let mut previous = String::new();
         let mut cause = std::error::Error::source(self);
         while let Some(err) = cause {
-            let message = err.to_string();
-            if previous.is_empty() || !message.ends_with(&previous) {
-                text.push_str(": ");
-                text.push_str(&message);
-                previous = message;
+            text.push_str(": ");
+            // An SQLite failure is printed as its message plus its extended
+            // code, and ends the chain: rusqlite's own cause only repeats the
+            // message ("Error code 26: file is not a database").
+            if let Some(rusqlite::Error::SqliteFailure(sqlite, Some(message))) =
+                err.downcast_ref::<rusqlite::Error>()
+            {
+                // Writing to a String cannot fail.
+                let _ = write!(text, "{message} (sqlite code {})", sqlite.extended_code);
+                break;
             }
+            text.push_str(&err.to_string());
             cause = err.source();
         }
 
@@ -321,12 +324,35 @@ mod tests {
     }
 
     #[test]
-    fn database_report_shows_the_sqlite_cause_once() {
+    fn database_report_shows_the_sqlite_message_and_code_once() {
         // rusqlite's error shows SQLite's message, and its own cause repeats
-        // it as "Error code 26: file is not a database"; print it only once.
+        // it as "Error code 26: file is not a database". Print the message
+        // once, with the (extended) code that tells similar errors apart.
         assert_eq!(
             database_error().report(),
-            "error: cannot open database /tmp/x.db: file is not a database"
+            "error: cannot open database /tmp/x.db: file is not a database (sqlite code 26)"
+        );
+    }
+
+    #[test]
+    fn report_keeps_causes_that_merely_end_alike() {
+        // Only rusqlite's duplicate is collapsed; other chains are printed in
+        // full even if one message ends with the previous one.
+        #[derive(Debug, thiserror::Error)]
+        #[error("connection timed out")]
+        struct Inner;
+
+        #[derive(Debug, thiserror::Error)]
+        #[error("timed out")]
+        struct Outer(#[source] Inner);
+
+        let err = Error::Io {
+            context: "cannot sync".to_string(),
+            source: io::Error::other(Outer(Inner)),
+        };
+        assert_eq!(
+            err.report(),
+            "error: cannot sync: timed out: connection timed out"
         );
     }
 
