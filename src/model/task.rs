@@ -11,22 +11,33 @@ use crate::model::{Priority, ProjectRef, Recurrence, ShortId, Status, TagName, T
 /// The longest allowed title, in characters.
 const MAX_TITLE_CHARS: usize = 500;
 
-/// A task title: one line of 1 to 500 characters, with no surrounding
-/// whitespace.
+/// A task title: one line of 1 to 500 characters, words separated by single
+/// spaces, with no surrounding whitespace.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Title(String);
 
 impl Title {
-    /// A title from `text` with surrounding whitespace removed; `None` if
-    /// the result is empty, longer than 500 characters, or contains a control
-    /// character such as a newline or tab.
+    /// A title from `text`, normalized so that it shows the same everywhere
+    /// and survives editing unchanged.
+    ///
+    /// Surrounding whitespace is removed and every run of whitespace inside
+    /// (spaces, no-break spaces and other Unicode spaces) becomes one space.
+    ///
+    /// Returns `None` if `text` contains a character that would break the
+    /// one-line display (control characters such as newline or tab, line and
+    /// paragraph separators, bidirectional controls, zero-width spaces), if
+    /// it has no visible character, or if the result is longer than 500
+    /// characters. Joining characters that real text needs, such as the
+    /// zero-width joiner in emoji, are kept.
     #[must_use]
     pub fn new(text: &str) -> Option<Self> {
-        let text = text.trim();
-        let valid = !text.is_empty()
-            && text.chars().count() <= MAX_TITLE_CHARS
-            && !text.chars().any(char::is_control);
-        valid.then(|| Self(text.to_owned()))
+        if text.chars().any(is_forbidden_in_title) {
+            return None;
+        }
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let valid =
+            collapsed.chars().any(is_visible) && collapsed.chars().count() <= MAX_TITLE_CHARS;
+        valid.then_some(Self(collapsed))
     }
 
     /// The title as text.
@@ -40,6 +51,27 @@ impl fmt::Display for Title {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// Characters a title may not contain: they break a title onto several
+/// lines, reorder the text around them, or are invisible.
+fn is_forbidden_in_title(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}'                    // line, paragraph separator
+                | '\u{202A}'..='\u{202E}'              // bidi embeddings, overrides
+                | '\u{2066}'..='\u{2069}'              // bidi isolates
+                | '\u{200E}' | '\u{200F}' | '\u{061C}' // bidi marks
+                | '\u{200B}' | '\u{2060}' | '\u{FEFF}' // zero-width spaces
+        )
+}
+
+/// Whether `c` is something a reader can see. Whitespace, the zero-width
+/// joiners and emoji variation selectors are allowed in titles but don't
+/// count as visible on their own.
+fn is_visible(c: char) -> bool {
+    !c.is_whitespace() && !matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
 }
 
 /// When a task is due, and whether it repeats.
@@ -186,6 +218,78 @@ mod tests {
     fn title_rejects_control_characters() {
         for text in ["a\nb", "a\tb", "a\rb", "a\u{7f}b"] {
             assert_eq!(Title::new(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn title_collapses_inner_whitespace() {
+        for (text, expected) in [
+            ("Buy   milk", "Buy milk"),
+            ("Buy\u{a0}milk", "Buy milk"), // no-break space
+            ("a \u{3000} b", "a b"),       // ideographic space
+            ("  a  b  c  ", "a b c"),
+        ] {
+            assert_eq!(Title::new(text).unwrap().as_str(), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn title_length_is_checked_after_collapsing() {
+        // 250 words of one letter, separated by 3 spaces: 998 characters
+        // as typed, 499 after collapsing.
+        let text = vec!["a"; 250].join("   ");
+        assert_eq!(Title::new(&text).unwrap().as_str().chars().count(), 499);
+    }
+
+    #[test]
+    fn title_rejects_line_and_paragraph_separators() {
+        for text in ["a\u{2028}b", "a\u{2029}b"] {
+            assert_eq!(Title::new(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn title_rejects_bidi_controls() {
+        for text in [
+            "a\u{202E}b", // right-to-left override
+            "a\u{202A}b", // left-to-right embedding
+            "a\u{2066}b", // left-to-right isolate
+            "a\u{2069}b", // pop directional isolate
+            "a\u{200E}b", // left-to-right mark
+            "a\u{200F}b", // right-to-left mark
+            "a\u{061C}b", // Arabic letter mark
+        ] {
+            assert_eq!(Title::new(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn title_rejects_invisible_spaces() {
+        for text in [
+            "a\u{200B}b", // zero-width space
+            "\u{FEFF}a",  // zero-width no-break space (byte order mark)
+            "a\u{2060}b", // word joiner
+        ] {
+            assert_eq!(Title::new(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn title_needs_a_visible_character() {
+        for text in ["\u{200D}", "\u{200C}", "\u{FE0F}", " \u{200D} "] {
+            assert_eq!(Title::new(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn title_keeps_emoji_and_joining_characters() {
+        for text in [
+            "Call family 👨\u{200D}👩\u{200D}👧", // emoji joined with ZWJ
+            "Love ❤\u{FE0F}",                     // emoji variation selector
+            "می\u{200C}خواهم",                    // Persian, needs ZWNJ
+            "Café au lait",
+        ] {
+            assert_eq!(Title::new(text).unwrap().as_str(), text, "{text:?}");
         }
     }
 
