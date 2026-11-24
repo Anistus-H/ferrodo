@@ -7,9 +7,19 @@
 //! "Today" is a civil date (no time, no timezone) in the user's local
 //! timezone: due dates like `due:fri` are calendar days, not instants.
 
+use std::ffi::OsString;
+
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
+
+use crate::{Error, Result};
+
+/// Hidden environment variable that pins the clock (for tests).
+const NOW_VAR: &str = "FERRODO_NOW";
+
+/// The hint shown when [`NOW_VAR`] cannot be parsed.
+const NOW_EXPECTED: &str = "use an RFC 3339 timestamp, e.g. 2026-10-09T10:00:00Z";
 
 /// A source of the current instant and the current local date.
 pub trait Clock {
@@ -62,6 +72,37 @@ impl Clock for FixedClock {
     }
 }
 
+/// The clock the `fdo` binary should use.
+///
+/// Normally this is the [`SystemClock`]. If the hidden `FERRODO_NOW`
+/// variable holds an RFC 3339 timestamp (e.g. `2026-10-09T10:00:00Z`), the
+/// clock is fixed at that instant, with "today" taken in the system
+/// timezone. An empty value counts as unset.
+///
+/// # Errors
+///
+/// [`Error::InvalidEnv`] if `FERRODO_NOW` is set but is not a valid timestamp.
+pub fn from_env() -> Result<Box<dyn Clock>> {
+    from_value(std::env::var_os(NOW_VAR))
+}
+
+/// [`from_env`] with the variable's value passed in, so tests don't have to
+/// change the process environment.
+fn from_value(value: Option<OsString>) -> Result<Box<dyn Clock>> {
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return Ok(Box::new(SystemClock));
+    };
+    let parsed = value.to_str().and_then(|s| s.parse::<Timestamp>().ok());
+    match parsed {
+        Some(now) => Ok(Box::new(FixedClock::new(now, TimeZone::system()))),
+        None => Err(Error::InvalidEnv {
+            var: NOW_VAR,
+            value: value.to_string_lossy().into_owned(),
+            expected: NOW_EXPECTED,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,13 +144,109 @@ mod tests {
         assert_eq!(clock.today(), date(2026, 10, 9));
     }
 
-    #[test]
-    fn system_clock_is_close_to_real_time() {
-        let reported = SystemClock.now();
+    fn assert_close_to_real_time(clock: &dyn Clock) {
+        let reported = clock.now();
         let elapsed = Timestamp::now().duration_since(reported);
         assert!(
             elapsed >= SignedDuration::ZERO && elapsed < SignedDuration::from_secs(1),
-            "system clock is off by {elapsed:?}"
+            "clock is off from real time by {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn system_clock_is_close_to_real_time() {
+        assert_close_to_real_time(&SystemClock);
+    }
+
+    // ---- FERRODO_NOW --------------------------------------------------------
+
+    /// The variable as `std::env::var_os` would return it when set to `s`.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "mirrors the Option that std::env::var_os returns"
+    )]
+    fn value(s: &str) -> Option<OsString> {
+        Some(s.into())
+    }
+
+    /// Runs `from_value` and returns the `(var, value)` of the `InvalidEnv`
+    /// error it must produce; panics on success or on any other error.
+    fn rejected(input: Option<OsString>) -> (&'static str, String) {
+        let Err(err) = from_value(input) else {
+            panic!("expected the value to be rejected");
+        };
+        assert_eq!(err.exit_code(), 1);
+        let Error::InvalidEnv { var, value, .. } = err else {
+            panic!("expected InvalidEnv, got {err:?}");
+        };
+        (var, value)
+    }
+
+    #[test]
+    fn unset_uses_the_system_clock() {
+        assert_close_to_real_time(from_value(None).unwrap().as_ref());
+    }
+
+    #[test]
+    fn empty_value_uses_the_system_clock() {
+        assert_close_to_real_time(from_value(value("")).unwrap().as_ref());
+    }
+
+    #[test]
+    fn rfc3339_value_fixes_the_clock() {
+        let clock = from_value(value("2026-10-09T10:00:00Z")).unwrap();
+        assert_eq!(clock.now(), ts("2026-10-09T10:00:00Z"));
+    }
+
+    #[test]
+    fn offset_is_respected() {
+        let clock = from_value(value("2026-10-09T23:30:00-05:00")).unwrap();
+        assert_eq!(clock.now(), ts("2026-10-10T04:30:00Z"));
+    }
+
+    #[test]
+    fn garbage_is_rejected_with_a_hint() {
+        assert_eq!(
+            rejected(value("yesterday")),
+            ("FERRODO_NOW", "yesterday".to_string())
+        );
+        let Err(err) = from_value(value("yesterday")) else {
+            panic!("expected the value to be rejected");
+        };
+        assert!(
+            err.report()
+                .ends_with("\nhint: use an RFC 3339 timestamp, e.g. 2026-10-09T10:00:00Z"),
+            "{}",
+            err.report()
+        );
+    }
+
+    #[test]
+    fn date_only_is_rejected() {
+        assert_eq!(rejected(value("2026-10-09")).1, "2026-10-09");
+    }
+
+    #[test]
+    fn missing_offset_is_rejected() {
+        assert_eq!(
+            rejected(value("2026-10-09T10:00:00")).1,
+            "2026-10-09T10:00:00"
+        );
+    }
+
+    #[test]
+    fn whitespace_is_not_trimmed() {
+        assert_eq!(
+            rejected(value(" 2026-10-09T10:00:00Z")).1,
+            " 2026-10-09T10:00:00Z"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_is_rejected_and_shown_lossily() {
+        use std::os::unix::ffi::OsStringExt;
+        let bytes = OsString::from_vec(vec![b'f', 0xff]);
+        assert_eq!(rejected(Some(bytes)).1, "f\u{FFFD}");
     }
 }
