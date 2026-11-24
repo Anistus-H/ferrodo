@@ -17,10 +17,6 @@ use crate::{Error, Result};
 pub const SCHEMA_VERSION: u32 = 1;
 
 /// Every migration, oldest first.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Store::open, added in the next step")
-)]
 pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1];
 
 /// Version 1: the initial schema.
@@ -108,10 +104,6 @@ CREATE INDEX undo_log_group ON undo_log(group_id);
 ///
 /// [`Error::SchemaTooNew`] if the database is newer than `migrations`;
 /// [`Error::Database`] or [`Error::Io`] if the backup or a migration fails.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by Store::open, added in the next step")
-)]
 pub(crate) fn migrate(conn: &mut Connection, path: &Path, migrations: &[&str]) -> Result<()> {
     let target = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
     let database_error = |context: String| move |source| Error::Database { context, source };
