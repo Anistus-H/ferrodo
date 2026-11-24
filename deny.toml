@@ -16,6 +16,7 @@ allow = [
     "MIT",
     "Apache-2.0",
     "Unicode-3.0", # unicode-ident (via thiserror's proc macros)
+    "Zlib",        # foldhash (via rusqlite -> hashlink -> hashbrown); permissive, no binary conditions
 ]
 confidence-threshold = 0.8
 
