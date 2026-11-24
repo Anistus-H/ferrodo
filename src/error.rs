@@ -42,6 +42,27 @@ pub enum Error {
         expected: &'static str,
     },
 
+    /// A database operation failed. `context` says what was being done
+    /// (for example `"cannot open database /home/me/.local/share/ferrodo/ferrodo.db"`).
+    #[error("{context}")]
+    Database {
+        /// What ferrodo was trying to do when the database error happened.
+        context: String,
+        /// The underlying SQLite error.
+        #[source]
+        source: rusqlite::Error,
+    },
+
+    /// The database was written by a newer `fdo` with a schema this binary
+    /// doesn't know. The file is left untouched.
+    #[error("database schema v{found} is newer than this fdo (supports v{supported})")]
+    SchemaTooNew {
+        /// The schema version found in the file.
+        found: u32,
+        /// The newest schema version this binary supports.
+        supported: u32,
+    },
+
     // ---- usage and parse errors: exit code 2 -----------------------------
     /// A token in quick-add, edit-modifier or filter input is malformed,
     /// for example the date in `due:frday`.
@@ -93,7 +114,10 @@ impl Error {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Io { .. } | Self::InvalidEnv { .. } => 1,
+            Self::Io { .. }
+            | Self::InvalidEnv { .. }
+            | Self::Database { .. }
+            | Self::SchemaTooNew { .. } => 1,
             Self::InvalidToken { .. } | Self::EmptyTitle => 2,
             Self::TaskNotFound { .. } => 3,
             Self::Refused { .. } => 4,
@@ -108,7 +132,11 @@ impl Error {
                 Some(expected)
             }
             Self::Refused { hint, .. } => Some(hint),
-            Self::Io { .. } | Self::EmptyTitle | Self::TaskNotFound { .. } => None,
+            Self::SchemaTooNew { .. } => Some("upgrade fdo"),
+            Self::Io { .. }
+            | Self::Database { .. }
+            | Self::EmptyTitle
+            | Self::TaskNotFound { .. } => None,
         }
     }
 
@@ -119,10 +147,18 @@ impl Error {
         let mut text = format!("error: {self}");
 
         // Walk the chain of causes, e.g. the io::Error behind an Io variant.
+        // A cause that only repeats the previous message with a prefix (such
+        // as rusqlite's "Error code 26: file is not a database" after "file is
+        // not a database") adds nothing and is skipped.
+        let mut previous = String::new();
         let mut cause = std::error::Error::source(self);
         while let Some(err) = cause {
-            text.push_str(": ");
-            text.push_str(&err.to_string());
+            let message = err.to_string();
+            if previous.is_empty() || !message.ends_with(&previous) {
+                text.push_str(": ");
+                text.push_str(&message);
+                previous = message;
+            }
             cause = err.source();
         }
 
@@ -153,6 +189,24 @@ mod tests {
         }
     }
 
+    fn database_error() -> Error {
+        const SQLITE_NOTADB: std::ffi::c_int = 26;
+        Error::Database {
+            context: "cannot open database /tmp/x.db".to_string(),
+            source: rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(SQLITE_NOTADB),
+                Some("file is not a database".to_string()),
+            ),
+        }
+    }
+
+    fn schema_too_new() -> Error {
+        Error::SchemaTooNew {
+            found: 2,
+            supported: 1,
+        }
+    }
+
     fn invalid_date() -> Error {
         Error::InvalidToken {
             what: "date",
@@ -173,6 +227,8 @@ mod tests {
     fn exit_codes_match_the_documented_table() {
         assert_eq!(io_error().exit_code(), 1);
         assert_eq!(invalid_env().exit_code(), 1);
+        assert_eq!(database_error().exit_code(), 1);
+        assert_eq!(schema_too_new().exit_code(), 1);
         assert_eq!(invalid_date().exit_code(), 2);
         assert_eq!(Error::EmptyTitle.exit_code(), 2);
         assert_eq!(Error::TaskNotFound { id: 12 }.exit_code(), 3);
@@ -181,6 +237,14 @@ mod tests {
 
     #[test]
     fn messages_say_what_went_wrong() {
+        assert_eq!(
+            schema_too_new().to_string(),
+            "database schema v2 is newer than this fdo (supports v1)"
+        );
+        assert_eq!(
+            database_error().to_string(),
+            "cannot open database /tmp/x.db"
+        );
         assert_eq!(
             invalid_env().to_string(),
             r#"invalid value "yesterday" for FERRODO_NOW"#
@@ -216,7 +280,9 @@ mod tests {
             invalid_env().hint(),
             Some("use an RFC 3339 timestamp, e.g. 2026-10-09T10:00:00Z")
         );
+        assert_eq!(schema_too_new().hint(), Some("upgrade fdo"));
         assert_eq!(io_error().hint(), None);
+        assert_eq!(database_error().hint(), None);
         assert_eq!(Error::EmptyTitle.hint(), None);
         assert_eq!(Error::TaskNotFound { id: 1 }.hint(), None);
     }
@@ -226,6 +292,24 @@ mod tests {
         assert_eq!(
             io_error().report(),
             "error: cannot open database /tmp/x.db: permission denied"
+        );
+    }
+
+    #[test]
+    fn database_report_shows_the_sqlite_cause_once() {
+        // rusqlite's error shows SQLite's message, and its own cause repeats
+        // it as "Error code 26: file is not a database"; print it only once.
+        assert_eq!(
+            database_error().report(),
+            "error: cannot open database /tmp/x.db: file is not a database"
+        );
+    }
+
+    #[test]
+    fn schema_too_new_report_says_to_upgrade() {
+        assert_eq!(
+            schema_too_new().report(),
+            "error: database schema v2 is newer than this fdo (supports v1)\nhint: upgrade fdo"
         );
     }
 
