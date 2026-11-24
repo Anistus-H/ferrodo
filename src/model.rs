@@ -11,5 +11,7 @@
 //! an error with the right context.
 
 mod ids;
+mod name;
 
 pub use ids::{ProjectId, ShortId, TagId, TaskId};
+pub use name::{ProjectName, TagName};
