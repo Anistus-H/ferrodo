@@ -1,0 +1,15 @@
+//! Plain data types shared by every layer of ferrodo.
+//!
+//! Nothing here does I/O. Each type enforces the rules that concern only
+//! itself, so an invalid value cannot be constructed: a done status always
+//! has a completion time, a recurring task always has a due date, and names
+//! and titles are checked when they are created. Rules that involve several
+//! tasks (subtasks, project uniqueness) belong to the service.
+//!
+//! Constructors that validate return `Option<Self>`. The model does not know
+//! what the user typed, so callers (the parser, the store) turn `None` into
+//! an error with the right context.
+
+mod ids;
+
+pub use ids::{ProjectId, ShortId, TagId, TaskId};

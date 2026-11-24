@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 jiff = "1.0.2"
 thiserror = "2.0.21"
+ulid = "3.0.0"
 
 [lints.rust]
 unsafe_code = "forbid"
