@@ -36,8 +36,8 @@ impl Store {
     ///   permissions.
     /// - Every connection uses foreign keys, `synchronous=NORMAL`, WAL mode
     ///   and waits up to 5 seconds for another process's lock.
-    /// - A database written by a newer `fdo` is refused before anything is
-    ///   written to it.
+    /// - Another program's SQLite file, and a database written by a newer
+    ///   `fdo`, are refused before anything is written to them.
     /// - Before an existing database is migrated, a backup
     ///   `<path>.bak-v<old version>` is written next to it.
     ///
@@ -45,7 +45,8 @@ impl Store {
     ///
     /// [`Error::Io`] if the directory or file cannot be created,
     /// [`Error::Database`] if SQLite fails (including "file is not a
-    /// database"), [`Error::SchemaTooNew`] for a database from a newer `fdo`.
+    /// database"), [`Error::NotFerrodoDatabase`] for another program's
+    /// database, [`Error::SchemaTooNew`] for a database from a newer `fdo`.
     pub fn open(path: &Path) -> Result<Self> {
         create_private_file(path)?;
 
@@ -60,7 +61,13 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(open_error)?;
 
-        // Refuse a newer schema before anything writes to the file.
+        // Refuse other programs' databases and newer schemas before anything
+        // writes to the file.
+        if !is_ferrodo_or_empty(&conn).map_err(open_error)? {
+            return Err(Error::NotFerrodoDatabase {
+                path: path.display().to_string(),
+            });
+        }
         let version = user_version(&conn).map_err(open_error)?;
         if version > SCHEMA_VERSION {
             return Err(Error::SchemaTooNew {
@@ -119,6 +126,19 @@ fn create_private_file(path: &Path) -> Result<()> {
             source,
         }),
     }
+}
+
+/// Whether the database is ferrodo's (it carries [`migrations::APPLICATION_ID`])
+/// or brand new (no ID, no version, no tables). Anything else belongs to
+/// another program.
+fn is_ferrodo_or_empty(conn: &Connection) -> rusqlite::Result<bool> {
+    let app_id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    if app_id == migrations::APPLICATION_ID {
+        return Ok(true);
+    }
+    let objects: i64 =
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))?;
+    Ok(app_id == 0 && user_version(conn)? == 0 && objects == 0)
 }
 
 /// The schema version stored in the database header.
@@ -238,7 +258,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("ferrodo.db");
         {
+            // A ferrodo database from a future version: our ID, schema v2.
             let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "application_id", migrations::APPLICATION_ID)
+                .unwrap();
             conn.pragma_update(None, "user_version", 2).unwrap();
         }
 
@@ -329,6 +352,53 @@ mod tests {
             panic!("expected Io, got {err:?}");
         };
         assert!(context.contains("notadir"), "{context}");
+    }
+
+    /// Asserts that opening `path` is refused as "not a ferrodo database" and
+    /// that the file's bytes and journal mode are unchanged.
+    fn assert_refused_untouched(dir: &Path, path: &Path) {
+        let before = fs::read(path).unwrap();
+        let err = Store::open(path).err().unwrap();
+        assert!(matches!(err, Error::NotFerrodoDatabase { .. }), "{err:?}");
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert!(!dir.join("other.db-wal").exists());
+        let conn = Connection::open(path).unwrap();
+        assert_eq!(pragma_text(&conn, "journal_mode"), "delete");
+    }
+
+    #[test]
+    fn other_programs_database_is_refused_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("other.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE bookmarks (url TEXT);")
+            .unwrap();
+        assert_refused_untouched(tmp.path(), &path);
+    }
+
+    #[test]
+    fn other_application_id_is_refused_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("other.db");
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "application_id", 1234)
+            .unwrap();
+        assert_refused_untouched(tmp.path(), &path);
+    }
+
+    #[test]
+    fn other_programs_versioned_database_is_refused_untouched() {
+        // Not mistaken for a newer ferrodo schema either.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("other.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE notes (body TEXT);")
+            .unwrap();
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        drop(conn);
+        assert_refused_untouched(tmp.path(), &path);
     }
 
     #[test]

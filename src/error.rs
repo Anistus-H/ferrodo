@@ -63,6 +63,14 @@ pub enum Error {
         supported: u32,
     },
 
+    /// The file is an SQLite database that belongs to another program. It is
+    /// left untouched.
+    #[error("{path} is not a ferrodo database")]
+    NotFerrodoDatabase {
+        /// The database path, as shown to the user.
+        path: String,
+    },
+
     // ---- usage and parse errors: exit code 2 -----------------------------
     /// A token in quick-add, edit-modifier or filter input is malformed,
     /// for example the date in `due:frday`.
@@ -117,7 +125,8 @@ impl Error {
             Self::Io { .. }
             | Self::InvalidEnv { .. }
             | Self::Database { .. }
-            | Self::SchemaTooNew { .. } => 1,
+            | Self::SchemaTooNew { .. }
+            | Self::NotFerrodoDatabase { .. } => 1,
             Self::InvalidToken { .. } | Self::EmptyTitle => 2,
             Self::TaskNotFound { .. } => 3,
             Self::Refused { .. } => 4,
@@ -133,6 +142,9 @@ impl Error {
             }
             Self::Refused { hint, .. } => Some(hint),
             Self::SchemaTooNew { .. } => Some("upgrade fdo"),
+            Self::NotFerrodoDatabase { .. } => {
+                Some("it belongs to another program; use a different database path")
+            }
             Self::Io { .. }
             | Self::Database { .. }
             | Self::EmptyTitle
@@ -205,6 +217,19 @@ mod tests {
             found: 2,
             supported: 1,
         }
+    }
+
+    #[test]
+    fn not_ferrodo_database_names_the_file_and_suggests_another_path() {
+        let err = Error::NotFerrodoDatabase {
+            path: "/home/me/bookmarks.db".to_string(),
+        };
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(
+            err.report(),
+            "error: /home/me/bookmarks.db is not a ferrodo database\n\
+             hint: it belongs to another program; use a different database path"
+        );
     }
 
     fn invalid_date() -> Error {

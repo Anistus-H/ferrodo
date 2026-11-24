@@ -16,11 +16,19 @@ use crate::{Error, Result};
 /// The schema version this build of ferrodo creates and understands.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Marks a file as a ferrodo database (`PRAGMA application_id`), so ferrodo
+/// never mistakes another program's SQLite file for its own. The bytes spell
+/// "fdo!" in ASCII.
+pub const APPLICATION_ID: i32 = 0x6664_6F21;
+
 /// Every migration, oldest first.
 pub(crate) const MIGRATIONS: &[&str] = &[MIGRATION_1];
 
-/// Version 1: the initial schema.
+/// Version 1: the initial schema. The `application_id` value must equal
+/// [`APPLICATION_ID`] (a test checks this).
 const MIGRATION_1: &str = "
+PRAGMA application_id = 1717858081;
+
 CREATE TABLE meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -277,6 +285,10 @@ mod tests {
             .unwrap();
         assert_eq!(next, "1");
         assert!(!backup_of(&path, 0).exists());
+        let app_id: i32 = conn
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .unwrap();
+        assert_eq!(app_id, APPLICATION_ID);
     }
 
     #[test]
