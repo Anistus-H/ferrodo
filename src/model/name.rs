@@ -30,8 +30,13 @@ fn is_valid(name: &str) -> bool {
 pub struct ProjectName(String);
 
 impl ProjectName {
-    /// A project name, or `None` if `name` breaks the name rule (see the
-    /// module documentation).
+    /// A project name, or `None` if `name` breaks the name rule:
+    ///
+    /// - 1 to 50 ASCII characters;
+    /// - the first is a letter or digit, the rest are letters, digits, `-`
+    ///   or `_`;
+    /// - not `none` in any letter case (it is a keyword: `@none` clears a
+    ///   task's project).
     #[must_use]
     pub fn new(name: &str) -> Option<Self> {
         is_valid(name).then(|| Self(name.to_owned()))
@@ -56,7 +61,12 @@ pub struct TagName(String);
 
 impl TagName {
     /// A tag name converted to lowercase, or `None` if `name` breaks the name
-    /// rule (see the module documentation).
+    /// rule (the same as for projects):
+    ///
+    /// - 1 to 50 ASCII characters;
+    /// - the first is a letter or digit, the rest are letters, digits, `-`
+    ///   or `_`;
+    /// - not `none` in any letter case (it is a keyword in the task grammar).
     #[must_use]
     pub fn new(name: &str) -> Option<Self> {
         is_valid(name).then(|| Self(name.to_ascii_lowercase()))

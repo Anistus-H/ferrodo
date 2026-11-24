@@ -38,9 +38,16 @@ macro_rules! ulid_id {
             }
 
             /// Reads an ID from its 26-character text form. Lowercase is
-            /// accepted; anything else that is not a valid ULID gives `None`.
+            /// accepted; anything else that is not a valid ULID gives `None`,
+            /// including values above `7ZZZZZZZZZZZZZZZZZZZZZZZZZ` (the
+            /// largest 128-bit value).
             #[must_use]
             pub fn parse(text: &str) -> Option<Self> {
+                // The `ulid` crate drops bits that don't fit instead of
+                // rejecting them, so check the first character ourselves.
+                if text.as_bytes().first().is_some_and(|&b| b > b'7') {
+                    return None;
+                }
                 Ulid::from_string(text).ok().map(Self)
             }
 
@@ -169,6 +176,17 @@ mod tests {
         ] {
             assert_eq!(TaskId::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn parse_rejects_values_above_128_bits() {
+        // 26 base-32 characters hold 130 bits; a ULID is 128, so the first
+        // character can be at most '7'. Larger values must not wrap around
+        // onto a different ID.
+        assert_eq!(TaskId::parse("80000000000000000000000000"), None);
+        assert_eq!(TaskId::parse("ZZZZZZZZZZZZZZZZZZZZZZZZZZ"), None);
+        let max = TaskId::parse("7ZZZZZZZZZZZZZZZZZZZZZZZZZ").unwrap();
+        assert_eq!(max.to_string(), "7ZZZZZZZZZZZZZZZZZZZZZZZZZ");
     }
 
     #[test]

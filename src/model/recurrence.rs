@@ -139,6 +139,16 @@ fn from_short_name(name: &str) -> Option<Weekday> {
 }
 
 /// When a recurring task repeats.
+///
+/// Every rule has exactly one canonical text form, which is what the
+/// database stores. `Display` writes it and [`RecurRule::from_canonical`]
+/// reads it back:
+///
+/// | Rule | Canonical form |
+/// |---|---|
+/// | every N days, weeks, months, years (N = 1–999) | `1d`, `2w`, `1m`, `999y` |
+/// | Monday to Friday | `weekday` |
+/// | other day sets | lowercase three-letter names, Monday first: `mon,thu` |
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RecurRule {
     /// Every N days, weeks, months or years (`every:2w`).
@@ -197,7 +207,7 @@ fn parse_day_list(text: &str) -> Option<WeekdaySet> {
     (set != WeekdaySet::WEEKDAYS).then_some(set)
 }
 
-/// Writes the canonical form (see the module documentation).
+/// Writes the canonical form (see [`RecurRule`]).
 impl fmt::Display for RecurRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
