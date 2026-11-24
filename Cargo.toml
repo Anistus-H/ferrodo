@@ -16,6 +16,7 @@ name = "fdo"
 path = "src/main.rs"
 
 [dependencies]
+jiff = "1.0.2"
 thiserror = "2.0.21"
 
 [lints.rust]

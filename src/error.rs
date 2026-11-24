@@ -30,6 +30,18 @@ pub enum Error {
         source: io::Error,
     },
 
+    /// An environment variable that ferrodo reads has a value it cannot use,
+    /// for example `FERRODO_NOW=yesterday`.
+    #[error("invalid value \"{value}\" for {var}")]
+    InvalidEnv {
+        /// The variable's name, e.g. `"FERRODO_NOW"`.
+        var: &'static str,
+        /// The value as found; non-UTF-8 bytes are replaced with `�`.
+        value: String,
+        /// What a valid value looks like, shown as the hint.
+        expected: &'static str,
+    },
+
     // ---- usage and parse errors: exit code 2 -----------------------------
     /// A token in quick-add, edit-modifier or filter input is malformed,
     /// for example the date in `due:frday`.
@@ -81,7 +93,7 @@ impl Error {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Io { .. } => 1,
+            Self::Io { .. } | Self::InvalidEnv { .. } => 1,
             Self::InvalidToken { .. } | Self::EmptyTitle => 2,
             Self::TaskNotFound { .. } => 3,
             Self::Refused { .. } => 4,
@@ -92,7 +104,9 @@ impl Error {
     #[must_use]
     pub fn hint(&self) -> Option<&str> {
         match self {
-            Self::InvalidToken { expected, .. } => Some(expected),
+            Self::InvalidEnv { expected, .. } | Self::InvalidToken { expected, .. } => {
+                Some(expected)
+            }
             Self::Refused { hint, .. } => Some(hint),
             Self::Io { .. } | Self::EmptyTitle | Self::TaskNotFound { .. } => None,
         }
@@ -131,6 +145,14 @@ mod tests {
         }
     }
 
+    fn invalid_env() -> Error {
+        Error::InvalidEnv {
+            var: "FERRODO_NOW",
+            value: "yesterday".to_string(),
+            expected: "use an RFC 3339 timestamp, e.g. 2026-10-09T10:00:00Z",
+        }
+    }
+
     fn invalid_date() -> Error {
         Error::InvalidToken {
             what: "date",
@@ -150,6 +172,7 @@ mod tests {
     #[test]
     fn exit_codes_match_the_documented_table() {
         assert_eq!(io_error().exit_code(), 1);
+        assert_eq!(invalid_env().exit_code(), 1);
         assert_eq!(invalid_date().exit_code(), 2);
         assert_eq!(Error::EmptyTitle.exit_code(), 2);
         assert_eq!(Error::TaskNotFound { id: 12 }.exit_code(), 3);
@@ -158,6 +181,10 @@ mod tests {
 
     #[test]
     fn messages_say_what_went_wrong() {
+        assert_eq!(
+            invalid_env().to_string(),
+            r#"invalid value "yesterday" for FERRODO_NOW"#
+        );
         assert_eq!(
             invalid_date().to_string(),
             r#"invalid date "frday" in "due:frday""#
@@ -185,6 +212,10 @@ mod tests {
             Some("try: today, tomorrow, mon..sun, +3d, 2026-10-20")
         );
         assert_eq!(refused().hint(), Some("use --force to complete them too"));
+        assert_eq!(
+            invalid_env().hint(),
+            Some("use an RFC 3339 timestamp, e.g. 2026-10-09T10:00:00Z")
+        );
         assert_eq!(io_error().hint(), None);
         assert_eq!(Error::EmptyTitle.hint(), None);
         assert_eq!(Error::TaskNotFound { id: 1 }.hint(), None);
