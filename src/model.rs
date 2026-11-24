@@ -13,9 +13,11 @@
 mod ids;
 mod name;
 mod priority;
+mod recurrence;
 mod status;
 
 pub use ids::{ProjectId, ShortId, TagId, TaskId};
 pub use name::{ProjectName, TagName};
 pub use priority::Priority;
+pub use recurrence::{Interval, RecurRule, Recurrence, Unit, WeekdaySet};
 pub use status::Status;
