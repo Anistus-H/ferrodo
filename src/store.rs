@@ -1,8 +1,14 @@
 //! The SQLite database: the only code in ferrodo that talks to SQLite.
 
+#[cfg(test)]
+mod access_tests;
 mod migrations;
-#[allow(dead_code)] // used by read/write (next task)
+// The service (next PR) is the first user of read/write/undo.
+#[allow(dead_code)]
+mod read;
 mod rows;
+#[allow(dead_code)]
+mod write;
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
@@ -11,7 +17,12 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use jiff::Timestamp;
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
+use ulid::Ulid;
+
+use read::Reader;
+use write::Writer;
 
 pub use migrations::SCHEMA_VERSION;
 
@@ -97,6 +108,57 @@ impl Store {
             source,
         })
     }
+
+    /// Runs `f` in a read transaction, so all its queries see one snapshot.
+    #[allow(dead_code)] // first used by the service (PR 3.2)
+    pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Reader<'_>) -> Result<T>) -> Result<T> {
+        let tx = self.conn.transaction().map_err(read::read_error)?;
+        let value = f(&Reader { conn: &tx })?;
+        tx.commit().map_err(read::read_error)?;
+        Ok(value)
+    }
+
+    /// Runs `f` as one user operation: one `BEGIN IMMEDIATE` transaction and
+    /// one undo group. If `f` fails, nothing is changed.
+    ///
+    /// `BEGIN IMMEDIATE` takes the write lock up front: in WAL mode a
+    /// transaction that reads first and writes later can fail at once when
+    /// another process wrote in between.
+    #[allow(dead_code)] // first used by the service (PR 3.2)
+    pub(crate) fn write<T>(
+        &mut self,
+        op: &Operation,
+        f: impl FnOnce(&mut Writer<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(write::write_error)?;
+        let millis = u64::try_from(op.now.as_millisecond()).unwrap_or(0);
+        let group = Ulid::from_parts(millis, Ulid::generate().random()).to_string();
+        let mut writer = Writer {
+            conn: &tx,
+            group,
+            description: op.description.clone(),
+            now: rows::timestamp_text(op.now),
+        };
+        let value = f(&mut writer)?;
+        writer.finish()?;
+        tx.commit().map_err(write::write_error)?;
+        Ok(value)
+    }
+}
+
+/// One user-level change, as the undo log records it.
+#[allow(dead_code)] // first used by the service (PR 3.2)
+#[derive(Debug, Clone)]
+pub(crate) struct Operation {
+    /// What it does, e.g. `"complete 12"`; undo reports it.
+    pub description: String,
+    /// The command's single "now", already truncated to milliseconds.
+    pub now: Timestamp,
+    /// How many undo groups to keep after this write.
+    pub undo_depth: usize,
 }
 
 /// Opens a connection to an existing database file.
