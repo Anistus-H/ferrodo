@@ -74,6 +74,23 @@ pub enum Error {
         path: String,
     },
 
+    /// Another process held the database lock for longer than the busy
+    /// timeout.
+    #[error("the database is busy")]
+    DatabaseBusy,
+
+    /// A stored value cannot be read, for example a due date that is not a
+    /// date. Only possible if the file was edited by another tool.
+    #[error("invalid {column} in {table} row {}", shown(.key))]
+    BadRow {
+        /// The table, e.g. `"tasks"`.
+        table: &'static str,
+        /// The row's primary key.
+        key: String,
+        /// The column holding the bad value, e.g. `"due_date"`.
+        column: &'static str,
+    },
+
     // ---- usage and parse errors: exit code 2 -----------------------------
     /// A token in quick-add, edit-modifier or filter input is malformed,
     /// for example the date in `due:frday`.
@@ -156,7 +173,9 @@ impl Error {
             | Self::InvalidEnv { .. }
             | Self::Database { .. }
             | Self::SchemaTooNew { .. }
-            | Self::NotFerrodoDatabase { .. } => 1,
+            | Self::NotFerrodoDatabase { .. }
+            | Self::DatabaseBusy
+            | Self::BadRow { .. } => 1,
             Self::InvalidToken { .. }
             | Self::EmptyTitle
             | Self::InvalidTitle { .. }
@@ -176,6 +195,8 @@ impl Error {
             }
             Self::Refused { hint, .. } => Some(hint),
             Self::MultipleTokens { .. } => Some("keep only one"),
+            Self::DatabaseBusy => Some("another fdo is writing; try again"),
+            Self::BadRow { .. } => Some("the database was changed outside fdo"),
             Self::UnexpectedWord { .. } => Some("use --title to rename"),
             Self::SchemaTooNew { .. } => Some("upgrade fdo"),
             Self::NotFerrodoDatabase { .. } => {
@@ -343,6 +364,26 @@ mod tests {
         assert_eq!(multiple_tokens().hint(), Some("keep only one"));
         assert_eq!(unexpected_word("foo").hint(), Some("use --title to rename"));
         assert_eq!(invalid_title().hint(), None);
+    }
+
+    #[test]
+    fn database_errors_follow_the_table() {
+        let busy = Error::DatabaseBusy;
+        assert_eq!(busy.exit_code(), 1);
+        assert_eq!(busy.to_string(), "the database is busy");
+        assert_eq!(busy.hint(), Some("another fdo is writing; try again"));
+
+        let bad = Error::BadRow {
+            table: "tasks",
+            key: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string(),
+            column: "due_date",
+        };
+        assert_eq!(bad.exit_code(), 1);
+        assert_eq!(
+            bad.to_string(),
+            "invalid due_date in tasks row 01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        );
+        assert_eq!(bad.hint(), Some("the database was changed outside fdo"));
     }
 
     #[test]
