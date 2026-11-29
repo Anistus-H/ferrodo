@@ -3,12 +3,12 @@
 #[cfg(test)]
 mod access_tests;
 mod migrations;
-// The service (next PR) is the first user of read/write/undo.
+// Task loading is first used by subtasks (this PR), complete/reopen and views
+// (PRs 3.3-3.5).
 #[allow(dead_code)]
 mod read;
 mod rows;
 mod undo;
-#[allow(dead_code)]
 mod write;
 
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -22,8 +22,8 @@ use jiff::Timestamp;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use ulid::Ulid;
 
-use read::Reader;
-use write::Writer;
+pub(crate) use read::Reader;
+pub(crate) use write::Writer;
 
 pub use migrations::SCHEMA_VERSION;
 
@@ -111,7 +111,7 @@ impl Store {
     }
 
     /// Runs `f` in a read transaction, so all its queries see one snapshot.
-    #[allow(dead_code)] // first used by the service (PR 3.2)
+    #[allow(dead_code)] // first used by the views (PR 3.5)
     pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Reader<'_>) -> Result<T>) -> Result<T> {
         let tx = self.conn.transaction().map_err(read::read_error)?;
         let value = f(&Reader { conn: &tx })?;
@@ -125,7 +125,6 @@ impl Store {
     /// `BEGIN IMMEDIATE` takes the write lock up front: in WAL mode a
     /// transaction that reads first and writes later can fail at once when
     /// another process wrote in between.
-    #[allow(dead_code)] // first used by the service (PR 3.2)
     pub(crate) fn write<T>(
         &mut self,
         op: &Operation,
@@ -154,7 +153,6 @@ impl Store {
     /// and returns its description; `None` if there is nothing to undo.
     /// Restored rows get `updated_at = now`. Undo itself is not logged, so
     /// there is no redo.
-    #[allow(dead_code)] // first used by the service (PR 3.2)
     pub(crate) fn undo(&mut self, now: Timestamp) -> Result<Option<String>> {
         let tx = self
             .conn
@@ -173,7 +171,6 @@ impl Store {
 }
 
 /// One user-level change, as the undo log records it.
-#[allow(dead_code)] // first used by the service (PR 3.2)
 #[derive(Debug, Clone)]
 pub(crate) struct Operation {
     /// What it does, e.g. `"complete 12"`; undo reports it.

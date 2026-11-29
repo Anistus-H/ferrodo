@@ -130,6 +130,16 @@ pub enum Error {
         second: String,
     },
 
+    /// The operation breaks a rule about tasks, for example adding a subtask
+    /// to a parent that is done.
+    #[error("{}", shown(.reason))]
+    NotAllowed {
+        /// What is wrong, e.g. `"parent 4 is done"`.
+        reason: String,
+        /// What to do instead, e.g. `"reopen it first"`.
+        hint: Option<&'static str>,
+    },
+
     /// A plain word where only modifiers are accepted (`fdo edit 12 foo`).
     #[error("unexpected word \"{}\"", shown(.word))]
     UnexpectedWord {
@@ -180,7 +190,8 @@ impl Error {
             | Self::EmptyTitle
             | Self::InvalidTitle { .. }
             | Self::MultipleTokens { .. }
-            | Self::UnexpectedWord { .. } => 2,
+            | Self::UnexpectedWord { .. }
+            | Self::NotAllowed { .. } => 2,
             Self::TaskNotFound { .. } => 3,
             Self::Refused { .. } => 4,
         }
@@ -194,6 +205,7 @@ impl Error {
                 Some(expected)
             }
             Self::Refused { hint, .. } => Some(hint),
+            Self::NotAllowed { hint, .. } => *hint,
             Self::MultipleTokens { .. } => Some("keep only one"),
             Self::DatabaseBusy => Some("another fdo is writing; try again"),
             Self::BadRow { .. } => Some("the database was changed outside fdo"),
@@ -364,6 +376,22 @@ mod tests {
         assert_eq!(multiple_tokens().hint(), Some("keep only one"));
         assert_eq!(unexpected_word("foo").hint(), Some("use --title to rename"));
         assert_eq!(invalid_title().hint(), None);
+    }
+
+    #[test]
+    fn not_allowed_says_why_and_what_to_do() {
+        let err = Error::NotAllowed {
+            reason: "parent 4 is done".to_string(),
+            hint: Some("reopen it first"),
+        };
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(err.to_string(), "parent 4 is done");
+        assert_eq!(err.hint(), Some("reopen it first"));
+        let bare = Error::NotAllowed {
+            reason: "x".to_string(),
+            hint: None,
+        };
+        assert_eq!(bare.hint(), None);
     }
 
     #[test]
