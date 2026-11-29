@@ -15,6 +15,9 @@ use crate::model::{Priority, ProjectName, RecurRule, TagName};
 pub(crate) const DATE_HINT: &str = "try: today, tomorrow, mon..sun, +3d, 2026-10-20";
 /// Hint for a bad `due:` value in `fdo edit`, where `none` clears the date.
 pub(crate) const DATE_HINT_EDIT: &str = "try: today, tomorrow, mon..sun, +3d, 2026-10-20, or none";
+/// Hint for a bad `due:` value in a filter, which also takes `overdue`.
+pub(crate) const DATE_HINT_FILTER: &str =
+    "try: today, tomorrow, mon..sun, +3d, 2026-10-20, overdue, or none";
 /// Hint for a bad `every:` value.
 pub(crate) const RULE_HINT: &str = "try: day, week, month, year, 2w, weekday, mon,thu";
 /// Hint for a bad `every:` value in `fdo edit`.
@@ -35,6 +38,10 @@ pub(crate) enum Mode {
     QuickAdd,
     /// `fdo edit` modifiers: `-name` removes a tag.
     Edit,
+    /// Filters (`fdo list`, TUI search): `-name` means "lacks the tag".
+    /// Filter-only keys (`by:`, `is:`, `due:overdue`) are read by the
+    /// filter parser before it calls [`classify`].
+    Filter,
 }
 
 /// What one word of input means.
@@ -48,7 +55,7 @@ pub(crate) enum Token {
     NoProject,
     /// `+name`
     Tag(TagName),
-    /// `-name` (edit only)
+    /// `-name` (edit and filter only)
     RemoveTag(TagName),
     /// `p:high`, `p:h`, …
     Priority(Priority),
@@ -77,7 +84,9 @@ pub(crate) fn classify(word: &str, mode: Mode, today: Date) -> Result<Token> {
         token: word.to_string(),
         expected,
     };
-    let edit = mode == Mode::Edit;
+    // Edit and filter input are modifiers: `-name` is a tag and `none` is a
+    // value, so their hints mention it.
+    let modifiers = mode != Mode::QuickAdd;
 
     if let Some(literal) = word.strip_prefix('\\') {
         return Ok(Token::Word(literal.to_string()));
@@ -95,7 +104,7 @@ pub(crate) fn classify(word: &str, mode: Mode, today: Date) -> Result<Token> {
             .map(Token::Tag)
             .ok_or_else(|| invalid("tag name", name, NAME_HINT));
     }
-    if edit && let Some(name) = after_sigil(word, '-') {
+    if modifiers && let Some(name) = after_sigil(word, '-') {
         return TagName::new(name)
             .map(Token::RemoveTag)
             .ok_or_else(|| invalid("tag name", name, NAME_HINT));
@@ -106,7 +115,7 @@ pub(crate) fn classify(word: &str, mode: Mode, today: Date) -> Result<Token> {
             if none {
                 return Ok(Token::NoPriority);
             }
-            let hint = if edit {
+            let hint = if modifiers {
                 PRIORITY_HINT_EDIT
             } else {
                 PRIORITY_HINT
@@ -119,7 +128,11 @@ pub(crate) fn classify(word: &str, mode: Mode, today: Date) -> Result<Token> {
             if none {
                 return Ok(Token::NoDue);
             }
-            let hint = if edit { DATE_HINT_EDIT } else { DATE_HINT };
+            let hint = match mode {
+                Mode::QuickAdd => DATE_HINT,
+                Mode::Edit => DATE_HINT_EDIT,
+                Mode::Filter => DATE_HINT_FILTER,
+            };
             return super::parse_date(value, today)
                 .map(Token::Due)
                 .ok_or_else(|| invalid("date", value, hint));
@@ -128,7 +141,7 @@ pub(crate) fn classify(word: &str, mode: Mode, today: Date) -> Result<Token> {
             if none {
                 return Ok(Token::NoEvery);
             }
-            let hint = if edit { RULE_HINT_EDIT } else { RULE_HINT };
+            let hint = if modifiers { RULE_HINT_EDIT } else { RULE_HINT };
             return super::parse_rule(value)
                 .map(Token::Every)
                 .ok_or_else(|| invalid("recurrence", value, hint));
