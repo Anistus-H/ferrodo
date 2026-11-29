@@ -8,6 +8,8 @@
 
 mod date;
 mod recur;
+#[allow(dead_code)] // used by quick_add/edit (next tasks)
+mod token;
 
 pub use date::parse_date;
 pub use recur::parse_rule;
