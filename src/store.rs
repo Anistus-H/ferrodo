@@ -155,14 +155,19 @@ fn create_private_file(path: &Path) -> Result<()> {
 /// Whether the database is ferrodo's (it carries [`migrations::APPLICATION_ID`])
 /// or brand new (no ID, no version, no tables). Anything else belongs to
 /// another program.
+///
+/// All three values are read in one statement, so they come from one
+/// snapshot. Read separately, another `fdo` could create the schema in
+/// between: "no ID yet" followed by "has tables" looks like a foreign file.
 fn is_ferrodo_or_empty(conn: &Connection) -> rusqlite::Result<bool> {
-    let app_id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    if app_id == migrations::APPLICATION_ID {
-        return Ok(true);
-    }
-    let objects: i64 =
-        conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))?;
-    Ok(app_id == 0 && user_version(conn)? == 0 && objects == 0)
+    let (app_id, version, objects): (i32, u32, i64) = conn.query_row(
+        "SELECT (SELECT application_id FROM pragma_application_id()),
+                (SELECT user_version FROM pragma_user_version()),
+                (SELECT count(*) FROM sqlite_master)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(app_id == migrations::APPLICATION_ID || (app_id == 0 && version == 0 && objects == 0))
 }
 
 /// The `synchronous` setting that is safe with `journal_mode`: `NORMAL` is
@@ -350,6 +355,36 @@ mod tests {
         let store = Store::open(&path).unwrap();
         holder.join().unwrap();
         assert_eq!(pragma_text(&store.conn, "journal_mode"), "wal");
+    }
+
+    /// Many `fdo`s opening the same brand-new file at once must all see a
+    /// ferrodo database (or an empty one), never "another program's". The
+    /// race is timing-dependent, so this repeats it many times with the
+    /// openers released together.
+    #[test]
+    fn simultaneous_opens_of_a_new_file_all_succeed() {
+        // 40 rounds failed in 8 of 10 runs before the fix (2026-11-29).
+        const ROUNDS: usize = 40;
+        const OPENERS: usize = 8;
+        for round in 0..ROUNDS {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("ferrodo.db");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(OPENERS));
+            let openers: Vec<_> = (0..OPENERS)
+                .map(|_| {
+                    let path = path.clone();
+                    let start = start.clone();
+                    thread::spawn(move || {
+                        start.wait();
+                        Store::open(&path).map(drop)
+                    })
+                })
+                .collect();
+            for opener in openers {
+                let result = opener.join().unwrap();
+                assert!(result.is_ok(), "round {round}: {result:?}");
+            }
+        }
     }
 
     #[test]
