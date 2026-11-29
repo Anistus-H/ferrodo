@@ -1,5 +1,5 @@
 //! Editing a task with modifiers (`@work +urgent -old p:h due:fri every:none`)
-//! and options (`--title`, `--note`).
+//! and options (`--title`, `--note`, `--parent`, `--no-parent`).
 //!
 //! Every change is applied to a copy of the task and the result is checked
 //! once, so modifiers that are only valid together (`due:none every:none`)
@@ -7,10 +7,13 @@
 
 use jiff::civil::Date;
 
-use super::{TaskService, ensure_tag, project_ref};
+use super::{
+    TaskService, check_parent, check_parent_project, ensure_tag, not_allowed, project_ref,
+};
 use crate::error::{Error, Result};
-use crate::model::{Recurrence, Schedule, ShortId, Task};
+use crate::model::{ProjectRef, Recurrence, Schedule, ShortId, Task, TaskId};
 use crate::parse::{Change, EditChanges, RULE_HINT, first_due, parse_edit, parse_title};
+use crate::store::Writer;
 
 /// What `edit` takes besides the modifiers.
 #[derive(Debug, Clone, Default)]
@@ -41,9 +44,11 @@ impl TaskService {
     ///
     /// The modifier errors from [`parse_edit`], [`Error::EmptyTitle`] and
     /// [`Error::InvalidTitle`] for `--title`, [`Error::TaskNotFound`] for an
-    /// ID with no live task, [`Error::NotAllowed`] for a change that would
-    /// break a rule (a project or recurrence on a subtask, `due:none` on a
-    /// recurring task), and database errors. Nothing changes when it fails.
+    /// ID with no live task (or `--parent` naming none),
+    /// [`Error::NotAllowed`] for a change that would break a rule (a project
+    /// or recurrence on a subtask, `due:none` on a recurring task, a parent
+    /// that is done, a subtask or the task itself, a task with subtasks
+    /// becoming one), and database errors. Nothing changes when it fails.
     pub fn edit(
         &mut self,
         id: ShortId,
@@ -65,10 +70,15 @@ impl TaskService {
 
             // Every rule is checked before anything is written (a new
             // project or tag is a write).
-            if original.parent.is_some() {
+            let schedule = schedule(&original.schedule, &changes, moment.today)?;
+            let moved = match options.parent {
+                Change::Keep => Move::Stay,
+                Change::Set(parent) => new_parent(w, &original, parent, &changes, &schedule)?,
+                Change::Clear => Move::Out,
+            };
+            if original.parent.is_some() && matches!(moved, Move::Stay) {
                 check_subtask(&original, &changes)?;
             }
-            let schedule = schedule(&original.schedule, &changes, moment.today)?;
 
             let mut task = original.clone();
             task.schedule = schedule;
@@ -87,6 +97,14 @@ impl TaskService {
                 Change::Keep => {}
                 Change::Set(name) => task.project = Some(project_ref(w, name, moment.now)?),
                 Change::Clear => task.project = None,
+            }
+            match moved {
+                Move::Stay => {}
+                Move::Under { id, project } => {
+                    task.parent = Some(id);
+                    task.project = project;
+                }
+                Move::Out => task.parent = None,
             }
             for tag in &changes.add_tags {
                 ensure_tag(w, tag, moment.now)?;
@@ -123,6 +141,64 @@ impl TaskService {
             })
         })
     }
+}
+
+/// What an edit does to the task's parent.
+enum Move {
+    /// No change (including `--parent` naming the current parent).
+    Stay,
+    /// Under this parent; the task takes its project (I3).
+    Under {
+        id: TaskId,
+        project: Option<ProjectRef>,
+    },
+    /// Out of its parent (`--no-parent`); the task keeps its project.
+    Out,
+}
+
+/// Checks a move of `task` under task `id`, on the task as it will be after
+/// the edit: the parent is live, open and top-level, the task has no
+/// subtasks (I2) and won't recur (I5), and an `@project` given with it is
+/// the parent's (I3).
+fn new_parent(
+    w: &Writer<'_>,
+    task: &Task,
+    id: ShortId,
+    changes: &EditChanges,
+    schedule: &Schedule,
+) -> Result<Move> {
+    if id == task.short_id {
+        return Err(not_allowed(
+            "a task cannot be its own parent".to_string(),
+            "pick another task",
+        ));
+    }
+    if let Some(current) = task.parent {
+        let named = w.reader().task_by_short_id(id)?;
+        if named.is_some_and(|named| named.id == current) {
+            return Ok(Move::Stay);
+        }
+    }
+    let parent = check_parent(w, id)?;
+    if !w.reader().subtasks(task.id)?.is_empty() {
+        return Err(not_allowed(
+            format!("task {} has subtasks", task.short_id.get()),
+            "a task with subtasks cannot become a subtask",
+        ));
+    }
+    if schedule.recurrence().is_some() {
+        let hint = if matches!(changes.every, Change::Set(_)) {
+            "leave out every:"
+        } else {
+            "add every:none to stop it recurring"
+        };
+        return Err(not_allowed("subtasks cannot recur".to_string(), hint));
+    }
+    check_parent_project(&parent, &changes.project)?;
+    Ok(Move::Under {
+        id: parent.id,
+        project: parent.project,
+    })
 }
 
 /// A subtask's project follows its parent (I3) and it cannot recur (I5).
@@ -521,5 +597,187 @@ mod tests {
         let err = edit_err(&mut service, 1, "hello");
         assert!(matches!(err, Error::UnexpectedWord { .. }), "{err:?}");
         assert_eq!(service.undo().unwrap().as_deref(), Some("add 1"));
+    }
+
+    // ---- --parent / --no-parent ----------------------------------------
+
+    /// `--parent n` for `Some(n)`, `--no-parent` for `None`.
+    fn move_to(
+        service: &mut TaskService,
+        id: u64,
+        mods: &str,
+        parent: Option<u64>,
+    ) -> Result<EditReport> {
+        let options = EditOptions {
+            parent: parent.map_or(Change::Clear, |n| Change::Set(sid(n))),
+            ..EditOptions::default()
+        };
+        service.edit(sid(id), mods, options)
+    }
+
+    fn parent_of(service: &mut TaskService, id: u64) -> Option<u64> {
+        let parent = get(service, id).parent?;
+        let parent = service.store.read(|r| r.task(parent)).unwrap().unwrap();
+        Some(parent.short_id.get())
+    }
+
+    #[test]
+    fn moves_a_task_under_a_parent() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent @a");
+        add(&mut service, "Child @b");
+        let report = move_to(&mut service, 2, "", Some(1)).unwrap();
+        assert!(report.changed);
+        assert_eq!(parent_of(&mut service, 2), Some(1));
+        assert_eq!(project_name(&get(&mut service, 2)), Some("a"));
+    }
+
+    #[test]
+    fn a_task_cannot_be_its_own_parent() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "x");
+        let err = move_to(&mut service, 1, "", Some(1)).unwrap_err();
+        assert_not_allowed(&err, "a task cannot be its own parent", "pick another task");
+    }
+
+    #[test]
+    fn a_task_with_subtasks_cannot_become_a_subtask() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        add(&mut service, "Other"); // 4
+        let err = move_to(&mut service, 1, "", Some(4)).unwrap_err();
+        assert_not_allowed(
+            &err,
+            "task 1 has subtasks",
+            "a task with subtasks cannot become a subtask",
+        );
+    }
+
+    #[test]
+    fn the_new_parent_must_be_a_live_open_top_level_task() {
+        let (_tmp, mut service) = service();
+        family(&mut service); // 1 with 2, 3
+        add(&mut service, "x"); // 4
+        add(&mut service, "done"); // 5
+        service.complete(&[sid(5)], false).unwrap();
+        add(&mut service, "gone"); // 6
+        service.delete(&[sid(6)], false).unwrap();
+
+        let err = move_to(&mut service, 4, "", Some(2)).unwrap_err();
+        assert_not_allowed(
+            &err,
+            "task 2 is a subtask",
+            "subtasks cannot have subtasks; use its parent",
+        );
+        let err = move_to(&mut service, 4, "", Some(5)).unwrap_err();
+        assert_not_allowed(&err, "parent 5 is done", "reopen it first");
+        for missing in [99, 6] {
+            let err = move_to(&mut service, 4, "", Some(missing)).unwrap_err();
+            assert!(
+                matches!(err, Error::TaskNotFound { id } if id == missing),
+                "{err:?}"
+            );
+        }
+        assert_eq!(parent_of(&mut service, 4), None);
+    }
+
+    #[test]
+    fn a_recurring_task_cannot_become_a_subtask() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent");
+        add(&mut service, "x every:week");
+        let err = move_to(&mut service, 2, "", Some(1)).unwrap_err();
+        assert_not_allowed(
+            &err,
+            "subtasks cannot recur",
+            "add every:none to stop it recurring",
+        );
+        let err = move_to(&mut service, 2, "every:day", Some(1)).unwrap_err();
+        assert_not_allowed(&err, "subtasks cannot recur", "leave out every:");
+    }
+
+    #[test]
+    fn stopping_recurrence_and_moving_work_together() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent");
+        add(&mut service, "x due:2026-10-20 every:week");
+        move_to(&mut service, 2, "every:none", Some(1)).unwrap();
+        let task = get(&mut service, 2);
+        assert_eq!(parent_of(&mut service, 2), Some(1));
+        assert_eq!(task.schedule, Schedule::Due(d("2026-10-20")));
+    }
+
+    #[test]
+    fn a_project_given_with_a_parent_must_be_the_parents() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent @a");
+        add(&mut service, "x");
+        add(&mut service, "y");
+        move_to(&mut service, 2, "@A", Some(1)).unwrap();
+        assert_eq!(project_name(&get(&mut service, 2)), Some("a"));
+        let reason = "a subtask is always in its parent's project (a)";
+        for mods in ["@b", "@none"] {
+            let err = move_to(&mut service, 3, mods, Some(1)).unwrap_err();
+            assert_not_allowed(&err, reason, "leave out the @project");
+        }
+        assert!(project_named(&mut service, "b").is_none());
+    }
+
+    #[test]
+    fn naming_the_current_parent_is_no_move() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent");
+        add_under(&mut service, "child", 1).unwrap();
+        service.complete(&[sid(1)], true).unwrap();
+        let report = move_to(&mut service, 2, "", Some(1)).unwrap();
+        assert!(!report.changed);
+    }
+
+    #[test]
+    fn moves_a_subtask_to_another_parent() {
+        let (_tmp, mut service) = service();
+        family(&mut service); // 1 @a with 2, 3
+        add(&mut service, "Other @b"); // 4
+        move_to(&mut service, 2, "", Some(4)).unwrap();
+        assert_eq!(parent_of(&mut service, 2), Some(4));
+        assert_eq!(project_name(&get(&mut service, 2)), Some("b"));
+    }
+
+    #[test]
+    fn promoting_a_subtask_keeps_its_project() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        move_to(&mut service, 2, "", None).unwrap();
+        assert_eq!(parent_of(&mut service, 2), None);
+        assert_eq!(project_name(&get(&mut service, 2)), Some("a"));
+        edit(&mut service, 2, "@b"); // a top-level task again
+        assert_eq!(project_name(&get(&mut service, 2)), Some("b"));
+    }
+
+    #[test]
+    fn promoting_and_setting_a_project_work_together() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        move_to(&mut service, 3, "@b", None).unwrap();
+        assert_eq!(parent_of(&mut service, 3), None);
+        assert_eq!(project_name(&get(&mut service, 3)), Some("b"));
+    }
+
+    #[test]
+    fn no_parent_on_a_top_level_task_changes_nothing() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "x");
+        assert!(!move_to(&mut service, 1, "", None).unwrap().changed);
+    }
+
+    #[test]
+    fn undo_puts_a_moved_task_back() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent @a");
+        add(&mut service, "x @b");
+        move_to(&mut service, 2, "", Some(1)).unwrap();
+        assert_eq!(service.undo().unwrap().as_deref(), Some("edit 2"));
+        assert_eq!(parent_of(&mut service, 2), None);
+        assert_eq!(project_name(&get(&mut service, 2)), Some("b"));
     }
 }

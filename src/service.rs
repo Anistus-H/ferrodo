@@ -13,7 +13,7 @@ use crate::model::{
     Project, ProjectId, ProjectName, ProjectRef, Recurrence, Schedule, ShortId, Status, Tag, TagId,
     TagName, Task, TaskId,
 };
-use crate::parse::{TaskDraft, parse_quick_add};
+use crate::parse::{Change, TaskDraft, parse_quick_add};
 use crate::store::{Operation, Store, Writer};
 
 mod complete;
@@ -85,10 +85,21 @@ impl TaskService {
         let op = self.operation("add", moment);
         self.store.write(&op, |w| {
             // Every rule is checked before anything is written.
-            let parent = options
-                .parent
-                .map(|id| check_parent(w, id, &draft))
-                .transpose()?;
+            let parent = match options.parent {
+                Some(id) => {
+                    let parent = check_parent(w, id)?;
+                    if draft.every.is_some() {
+                        return Err(not_allowed(
+                            "subtasks cannot recur".to_string(),
+                            "leave out every:",
+                        ));
+                    }
+                    let project = draft.project.clone().map_or(Change::Keep, Change::Set);
+                    check_parent_project(&parent, &project)?;
+                    Some(parent)
+                }
+                None => None,
+            };
             let project = match &parent {
                 Some(parent) => parent.project.clone(),
                 None => draft
@@ -129,13 +140,8 @@ impl TaskService {
     }
 }
 
-/// The parent for a new subtask: a live, open, top-level task. A subtask
-/// cannot recur and is always in its parent's project (I1, I3, I5).
-fn check_parent(w: &Writer<'_>, id: ShortId, draft: &TaskDraft) -> Result<Task> {
-    let not_allowed = |reason: String, hint| Error::NotAllowed {
-        reason,
-        hint: Some(hint),
-    };
+/// A task that can take a subtask: live, open and top-level (I1, I4).
+fn check_parent(w: &Writer<'_>, id: ShortId) -> Result<Task> {
     let parent = w
         .reader()
         .task_by_short_id(id)?
@@ -152,29 +158,35 @@ fn check_parent(w: &Writer<'_>, id: ShortId, draft: &TaskDraft) -> Result<Task> 
             "reopen it first",
         ));
     }
-    if draft.every.is_some() {
-        return Err(not_allowed(
-            "subtasks cannot recur".to_string(),
-            "leave out every:",
-        ));
-    }
-    if let Some(name) = &draft.project {
-        let same = parent
-            .project
-            .as_ref()
-            .is_some_and(|p| p.name.as_str().eq_ignore_ascii_case(name.as_str()));
-        if !same {
-            let theirs = parent
-                .project
-                .as_ref()
-                .map_or("no project", |p| p.name.as_str());
-            return Err(not_allowed(
-                format!("a subtask is always in its parent's project ({theirs})"),
-                "leave out the @project",
-            ));
-        }
-    }
     Ok(parent)
+}
+
+/// A subtask is always in its parent's project (I3): an `@project` given
+/// with a parent must name that project (`@none`: the parent has none).
+fn check_parent_project(parent: &Task, project: &Change<ProjectName>) -> Result<()> {
+    let theirs = parent.project.as_ref().map(|p| p.name.as_str());
+    let same = match project {
+        Change::Keep => true,
+        Change::Set(name) => theirs.is_some_and(|p| p.eq_ignore_ascii_case(name.as_str())),
+        Change::Clear => theirs.is_none(),
+    };
+    if same {
+        return Ok(());
+    }
+    Err(not_allowed(
+        format!(
+            "a subtask is always in its parent's project ({})",
+            theirs.unwrap_or("no project")
+        ),
+        "leave out the @project",
+    ))
+}
+
+fn not_allowed(reason: String, hint: &'static str) -> Error {
+    Error::NotAllowed {
+        reason,
+        hint: Some(hint),
+    }
 }
 
 /// The live project with this name (any case), created if there is none.
