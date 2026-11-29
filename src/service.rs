@@ -1,14 +1,14 @@
 //! The task service: the one place where tasks are created and changed.
 //!
 //! The CLI and the TUI call only this module. Each call is one user-level
-//! operation: it takes one [`Moment`](crate::clock::Moment) from the clock,
+//! operation: it takes one [`Moment`] from the clock,
 //! checks every rule, and then changes the database in one transaction that
 //! is one undo group.
 
 use jiff::Timestamp;
 
 use crate::clock::{Clock, Moment};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::model::{
     Project, ProjectId, ProjectName, ProjectRef, Recurrence, Schedule, ShortId, Status, Tag, TagId,
     TagName, Task, TaskId,
@@ -71,16 +71,25 @@ impl TaskService {
         let notes = options.notes.filter(|notes| !notes.trim().is_empty());
         let op = self.operation("add", moment);
         self.store.write(&op, |w| {
-            let project = draft
-                .project
-                .as_ref()
-                .map(|name| project_ref(w, name, moment.now))
+            // Every rule is checked before anything is written.
+            let parent = options
+                .parent
+                .map(|id| check_parent(w, id, &draft))
                 .transpose()?;
+            let project = match &parent {
+                Some(parent) => parent.project.clone(),
+                None => draft
+                    .project
+                    .as_ref()
+                    .map(|name| project_ref(w, name, moment.now))
+                    .transpose()?,
+            };
             for tag in &draft.tags {
                 ensure_tag(w, tag, moment.now)?;
             }
             let short_id = w.next_short_id()?;
-            let task = new_task(draft, short_id, notes, project, moment.now);
+            let mut task = new_task(draft, short_id, notes, project, moment.now);
+            task.parent = parent.map(|parent| parent.id);
             w.insert_task(&task)?;
             w.set_description(format!("add {}", short_id.get()));
             Ok(task)
@@ -105,6 +114,54 @@ impl TaskService {
             undo_depth: self.settings.undo_depth,
         }
     }
+}
+
+/// The parent for a new subtask: a live, open, top-level task. A subtask
+/// cannot recur and is always in its parent's project (I1, I3, I5).
+fn check_parent(w: &Writer<'_>, id: ShortId, draft: &TaskDraft) -> Result<Task> {
+    let not_allowed = |reason: String, hint| Error::NotAllowed {
+        reason,
+        hint: Some(hint),
+    };
+    let parent = w
+        .reader()
+        .task_by_short_id(id)?
+        .ok_or(Error::TaskNotFound { id: id.get() })?;
+    if parent.parent.is_some() {
+        return Err(not_allowed(
+            format!("task {} is a subtask", id.get()),
+            "subtasks cannot have subtasks; use its parent",
+        ));
+    }
+    if parent.status.is_done() {
+        return Err(not_allowed(
+            format!("parent {} is done", id.get()),
+            "reopen it first",
+        ));
+    }
+    if draft.every.is_some() {
+        return Err(not_allowed(
+            "subtasks cannot recur".to_string(),
+            "leave out every:",
+        ));
+    }
+    if let Some(name) = &draft.project {
+        let same = parent
+            .project
+            .as_ref()
+            .is_some_and(|p| p.name.as_str().eq_ignore_ascii_case(name.as_str()));
+        if !same {
+            let theirs = parent
+                .project
+                .as_ref()
+                .map_or("no project", |p| p.name.as_str());
+            return Err(not_allowed(
+                format!("a subtask is always in its parent's project ({theirs})"),
+                "leave out the @project",
+            ));
+        }
+    }
+    Ok(parent)
 }
 
 /// The live project with this name (any case), created if there is none.
@@ -179,7 +236,6 @@ fn new_task(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Error;
     use crate::clock::FixedClock;
     use crate::model::{Priority, ProjectName, Schedule, ShortId, TagName};
     use crate::parse::parse_rule;
@@ -347,5 +403,126 @@ mod tests {
         assert_eq!(add(&mut service, "ok").short_id.get(), 1);
         assert_eq!(project_named(&mut service, "work"), None);
         assert_eq!(tag_named(&mut service, "a"), None);
+    }
+
+    // ---- subtasks --------------------------------------------------------
+
+    fn add_under(service: &mut TaskService, input: &str, parent: u64) -> Result<Task> {
+        let options = AddOptions {
+            parent: Some(ShortId::new(parent).unwrap()),
+            ..AddOptions::default()
+        };
+        service.add(input, options)
+    }
+
+    /// Saves a changed task directly, as a later operation would.
+    fn save(service: &mut TaskService, task: &Task) {
+        let op = service.operation("test", service.clock.moment());
+        service.store.write(&op, |w| w.update_task(task)).unwrap();
+    }
+
+    fn assert_not_allowed(result: Result<Task>, reason: &str, hint: &str) {
+        match result {
+            Err(Error::NotAllowed {
+                reason: got,
+                hint: got_hint,
+            }) => {
+                assert_eq!((got.as_str(), got_hint), (reason, Some(hint)));
+            }
+            other => panic!("expected NotAllowed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_subtask_takes_its_parents_project() {
+        let (_tmp, mut service) = service();
+        let parent = add(&mut service, "Parent @work");
+        let child = add_under(&mut service, "child", 1).unwrap();
+        assert_eq!(child.project, parent.project);
+        assert_eq!(child.parent, Some(parent.id));
+        let same = add_under(&mut service, "child @WORK", 1).unwrap();
+        assert_eq!(same.project, parent.project);
+    }
+
+    #[test]
+    fn a_subtask_cannot_name_another_project() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent @work");
+        assert_not_allowed(
+            add_under(&mut service, "child @home", 1),
+            "a subtask is always in its parent's project (work)",
+            "leave out the @project",
+        );
+        add(&mut service, "Loose parent");
+        assert_not_allowed(
+            add_under(&mut service, "child @home", 2),
+            "a subtask is always in its parent's project (no project)",
+            "leave out the @project",
+        );
+        assert_eq!(project_named(&mut service, "home"), None);
+    }
+
+    #[test]
+    fn the_parent_must_exist_and_be_live() {
+        let (_tmp, mut service) = service();
+        assert!(matches!(
+            add_under(&mut service, "child", 99),
+            Err(Error::TaskNotFound { id: 99 })
+        ));
+        let mut parent = add(&mut service, "Parent");
+        parent.deleted_at = Some(now());
+        save(&mut service, &parent);
+        assert!(matches!(
+            add_under(&mut service, "child", 1),
+            Err(Error::TaskNotFound { id: 1 })
+        ));
+    }
+
+    #[test]
+    fn the_parent_must_be_open() {
+        let (_tmp, mut service) = service();
+        let mut parent = add(&mut service, "Parent");
+        parent.status = Status::Done {
+            completed_at: now(),
+        };
+        save(&mut service, &parent);
+        assert_not_allowed(
+            add_under(&mut service, "child", 1),
+            "parent 1 is done",
+            "reopen it first",
+        );
+    }
+
+    #[test]
+    fn subtasks_cannot_have_subtasks() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent");
+        add_under(&mut service, "child", 1).unwrap();
+        assert_not_allowed(
+            add_under(&mut service, "grandchild", 2),
+            "task 2 is a subtask",
+            "subtasks cannot have subtasks; use its parent",
+        );
+    }
+
+    #[test]
+    fn subtasks_cannot_recur() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent");
+        assert_not_allowed(
+            add_under(&mut service, "x every:week", 1),
+            "subtasks cannot recur",
+            "leave out every:",
+        );
+    }
+
+    #[test]
+    fn a_refused_subtask_uses_no_short_id() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Parent @work");
+        assert!(add_under(&mut service, "child @home +new", 1).is_err());
+        assert!(add_under(&mut service, "child", 42).is_err());
+        assert_eq!(add(&mut service, "next").short_id.get(), 2);
+        assert_eq!(tag_named(&mut service, "new"), None);
     }
 }
