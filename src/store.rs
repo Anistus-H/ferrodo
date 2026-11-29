@@ -108,7 +108,6 @@ impl Store {
     }
 
     /// Runs `f` in a read transaction, so all its queries see one snapshot.
-    #[allow(dead_code)] // first used by the views (PR 3.5)
     pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Reader<'_>) -> Result<T>) -> Result<T> {
         let tx = self.conn.transaction().map_err(read::read_error)?;
         let value = f(&Reader { conn: &tx })?;
