@@ -7,8 +7,10 @@
 //! error with the right hint.
 
 mod date;
+mod recur;
 
 pub use date::parse_date;
+pub use recur::parse_rule;
 
 use jiff::civil::Weekday;
 
