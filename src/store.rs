@@ -3,9 +3,6 @@
 #[cfg(test)]
 mod access_tests;
 mod migrations;
-// Task loading is first used by subtasks (this PR), complete/reopen and views
-// (PRs 3.3-3.5).
-#[allow(dead_code)]
 mod read;
 mod rows;
 mod undo;

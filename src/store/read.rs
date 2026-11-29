@@ -58,6 +58,7 @@ impl Reader<'_> {
     }
 
     /// Every live task, oldest first.
+    #[allow(dead_code)] // first used by the views (PR 3.5)
     pub(crate) fn live_tasks(&self) -> Result<Vec<Task>> {
         self.tasks("WHERE t.deleted_at IS NULL", &[])
     }
