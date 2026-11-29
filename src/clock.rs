@@ -82,6 +82,10 @@ impl Clock for FixedClock {
 /// clock is fixed at that instant, with "today" taken in the system
 /// timezone. An empty value counts as unset.
 ///
+/// The value is read with jiff's timestamp parser, which also accepts some
+/// forms beyond strict RFC 3339 (such as a space instead of `T`). A trailing
+/// `[zone]` annotation is ignored: to change "today", set `TZ` instead.
+///
 /// # Errors
 ///
 /// [`Error::InvalidEnv`] if `FERRODO_NOW` is set but is not a valid timestamp.

@@ -10,6 +10,8 @@
 use std::fmt::Write as _;
 use std::io;
 
+use crate::model::is_forbidden_in_title;
+
 /// Result type used throughout ferrodo; the error defaults to [`Error`].
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -33,7 +35,7 @@ pub enum Error {
 
     /// An environment variable that ferrodo reads has a value it cannot use,
     /// for example `FERRODO_NOW=yesterday`.
-    #[error("invalid value \"{value}\" for {var}")]
+    #[error("invalid value \"{}\" for {var}", shown(.value))]
     InvalidEnv {
         /// The variable's name, e.g. `"FERRODO_NOW"`.
         var: &'static str,
@@ -75,7 +77,7 @@ pub enum Error {
     // ---- usage and parse errors: exit code 2 -----------------------------
     /// A token in quick-add, edit-modifier or filter input is malformed,
     /// for example the date in `due:frday`.
-    #[error("invalid {what} \"{value}\" in \"{token}\"")]
+    #[error("invalid {what} \"{}\" in \"{}\"", shown(.value), shown(.token))]
     InvalidToken {
         /// What kind of value was expected, e.g. `"date"` or `"priority"`.
         what: &'static str,
@@ -90,6 +92,33 @@ pub enum Error {
     /// The task title is empty after removing projects, tags and modifiers.
     #[error("title is empty")]
     EmptyTitle,
+
+    /// The title has text but cannot be stored, for example because it is
+    /// too long.
+    #[error("invalid title: {reason}")]
+    InvalidTitle {
+        /// Why, e.g. `"longer than 500 characters"`.
+        reason: &'static str,
+    },
+
+    /// A field was given twice where only one is allowed, for example two
+    /// projects in `fdo add Fix @a @b`.
+    #[error("multiple {what}: {}, {}", shown(.first), shown(.second))]
+    MultipleTokens {
+        /// The field in the plural, e.g. `"projects"` or `"due dates"`.
+        what: &'static str,
+        /// The first token as typed, e.g. `"@a"`.
+        first: String,
+        /// The second token as typed, e.g. `"@b"`.
+        second: String,
+    },
+
+    /// A plain word where only modifiers are accepted (`fdo edit 12 foo`).
+    #[error("unexpected word \"{}\"", shown(.word))]
+    UnexpectedWord {
+        /// The word as typed.
+        word: String,
+    },
 
     // ---- not found: exit code 3 ------------------------------------------
     /// No live task has this short ID.
@@ -128,7 +157,11 @@ impl Error {
             | Self::Database { .. }
             | Self::SchemaTooNew { .. }
             | Self::NotFerrodoDatabase { .. } => 1,
-            Self::InvalidToken { .. } | Self::EmptyTitle => 2,
+            Self::InvalidToken { .. }
+            | Self::EmptyTitle
+            | Self::InvalidTitle { .. }
+            | Self::MultipleTokens { .. }
+            | Self::UnexpectedWord { .. } => 2,
             Self::TaskNotFound { .. } => 3,
             Self::Refused { .. } => 4,
         }
@@ -142,6 +175,8 @@ impl Error {
                 Some(expected)
             }
             Self::Refused { hint, .. } => Some(hint),
+            Self::MultipleTokens { .. } => Some("keep only one"),
+            Self::UnexpectedWord { .. } => Some("use --title to rename"),
             Self::SchemaTooNew { .. } => Some("upgrade fdo"),
             Self::NotFerrodoDatabase { .. } => {
                 Some("it belongs to another program; use a different database path")
@@ -149,6 +184,7 @@ impl Error {
             Self::Io { .. }
             | Self::Database { .. }
             | Self::EmptyTitle
+            | Self::InvalidTitle { .. }
             | Self::TaskNotFound { .. } => None,
         }
     }
@@ -183,6 +219,23 @@ impl Error {
         }
         text
     }
+}
+
+/// A user-supplied value made safe to print inside a message: control
+/// characters and invisible formatting characters (bidi overrides,
+/// zero-width spaces) are written as `\u{…}`, so a newline or a direction
+/// override in the input cannot break or disguise the error line. Everything
+/// else, including `\`, is printed as typed.
+fn shown(value: &str) -> String {
+    let mut text = String::with_capacity(value.len());
+    for c in value.chars() {
+        if c.is_control() || is_forbidden_in_title(c) {
+            text.extend(c.escape_unicode());
+        } else {
+            text.push(c);
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -249,6 +302,95 @@ mod tests {
             reason: "task 4 has 2 open subtasks".to_string(),
             hint: "use --force to complete them too",
         }
+    }
+
+    fn multiple_tokens() -> Error {
+        Error::MultipleTokens {
+            what: "projects",
+            first: "@a".to_string(),
+            second: "@b".to_string(),
+        }
+    }
+
+    fn unexpected_word(word: &str) -> Error {
+        Error::UnexpectedWord {
+            word: word.to_string(),
+        }
+    }
+
+    fn invalid_title() -> Error {
+        Error::InvalidTitle {
+            reason: "longer than 500 characters",
+        }
+    }
+
+    #[test]
+    fn new_parse_errors_follow_the_table() {
+        assert_eq!(multiple_tokens().exit_code(), 2);
+        assert_eq!(unexpected_word("foo").exit_code(), 2);
+        assert_eq!(invalid_title().exit_code(), 2);
+
+        assert_eq!(multiple_tokens().to_string(), "multiple projects: @a, @b");
+        assert_eq!(
+            unexpected_word("foo").to_string(),
+            r#"unexpected word "foo""#
+        );
+        assert_eq!(
+            invalid_title().to_string(),
+            "invalid title: longer than 500 characters"
+        );
+
+        assert_eq!(multiple_tokens().hint(), Some("keep only one"));
+        assert_eq!(unexpected_word("foo").hint(), Some("use --title to rename"));
+        assert_eq!(invalid_title().hint(), None);
+    }
+
+    #[test]
+    fn control_characters_are_escaped_in_messages() {
+        let token = Error::InvalidToken {
+            what: "date",
+            value: "fr\u{7}i".to_string(),
+            token: "due:fr\u{7}i".to_string(),
+            expected: "try: today",
+        };
+        assert_eq!(
+            token.to_string(),
+            r#"invalid date "fr\u{7}i" in "due:fr\u{7}i""#
+        );
+
+        let env = Error::InvalidEnv {
+            var: "FERRODO_NOW",
+            value: "a\nb".to_string(),
+            expected: "x",
+        };
+        assert!(env.to_string().contains(r"a\u{a}b"));
+        assert!(!env.to_string().contains('\n'));
+
+        assert_eq!(
+            unexpected_word("a\u{202E}b").to_string(),
+            r#"unexpected word "a\u{202e}b""#
+        );
+        let multiple = Error::MultipleTokens {
+            what: "projects",
+            first: "@a\u{1b}".to_string(),
+            second: "@b\u{200B}".to_string(),
+        };
+        assert_eq!(
+            multiple.to_string(),
+            r"multiple projects: @a\u{1b}, @b\u{200b}"
+        );
+    }
+
+    #[test]
+    fn backslashes_and_unicode_print_as_typed() {
+        assert_eq!(
+            unexpected_word(r"\@home").to_string(),
+            r#"unexpected word "\@home""#
+        );
+        assert_eq!(
+            unexpected_word("café").to_string(),
+            r#"unexpected word "café""#
+        );
     }
 
     #[test]

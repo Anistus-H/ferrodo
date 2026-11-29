@@ -55,7 +55,7 @@ impl fmt::Display for Title {
 
 /// Characters a title may not contain: they break a title onto several
 /// lines, reorder the text around them, or are invisible.
-fn is_forbidden_in_title(c: char) -> bool {
+pub(crate) fn is_forbidden_in_title(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

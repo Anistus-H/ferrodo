@@ -26,4 +26,5 @@ pub use project::{Project, ProjectRef};
 pub use recurrence::{Interval, RecurRule, Recurrence, Unit, WeekdaySet};
 pub use status::Status;
 pub use tag::Tag;
+pub(crate) use task::is_forbidden_in_title;
 pub use task::{Schedule, Task, Title};
