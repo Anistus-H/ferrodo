@@ -17,8 +17,10 @@ use crate::parse::{TaskDraft, parse_quick_add};
 use crate::store::{Operation, Store, Writer};
 
 mod complete;
+mod delete;
 
 pub use complete::{CompleteReport, ReopenReport};
+pub use delete::DeleteReport;
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]

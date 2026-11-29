@@ -162,7 +162,7 @@ impl TaskService {
 }
 
 /// The live tasks for `ids`, in order, each ID once.
-fn load(w: &Writer<'_>, ids: &[ShortId]) -> Result<Vec<Task>> {
+pub(super) fn load(w: &Writer<'_>, ids: &[ShortId]) -> Result<Vec<Task>> {
     let mut seen = HashSet::new();
     let mut tasks = Vec::new();
     for &id in ids.iter().filter(|id| seen.insert(**id)) {
@@ -201,7 +201,7 @@ fn mark_open(w: &mut Writer<'_>, mut task: Task, now: Timestamp) -> Result<()> {
 }
 
 /// `[3, 4]` → `"3 4"`, for undo descriptions.
-fn joined(ids: &[ShortId]) -> String {
+pub(super) fn joined(ids: &[ShortId]) -> String {
     ids.iter()
         .map(|id| id.get().to_string())
         .collect::<Vec<_>>()
