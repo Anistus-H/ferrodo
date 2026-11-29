@@ -1,8 +1,13 @@
 //! Queries: loading tasks (with their project and tags), projects and tags.
+//!
+//! Columns are read as raw SQLite values and checked here, so a value of the
+//! wrong type (say a hand-edited `priority = 2.5`) becomes [`Error::BadRow`]
+//! naming the row and column, like any other value this code cannot read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use super::rows::Field;
 use crate::error::{Error, Result};
@@ -13,13 +18,13 @@ pub(crate) struct Reader<'a> {
     pub(super) conn: &'a Connection,
 }
 
-/// The task columns, in the order [`task_from_row`] reads them, joined with
-/// the task's project.
+/// The task columns, in the order [`RawTask::from_row`] reads them, joined
+/// with the task's project. Callers append a `WHERE` clause on `t`.
 const TASK_SELECT: &str = "
 SELECT t.id, t.short_id, t.title, t.notes, t.status, t.priority,
        t.due_date, t.recur_rule, t.recur_anchor, t.completed_at,
        t.created_at, t.updated_at, t.deleted_at, t.parent_id,
-       p.id, p.name
+       t.project_id, p.name
 FROM tasks t LEFT JOIN projects p ON p.id = t.project_id";
 
 const PROJECT_SELECT: &str = "SELECT id, name, created_at, updated_at, deleted_at FROM projects";
@@ -28,38 +33,33 @@ const TAG_SELECT: &str = "SELECT id, name, created_at, updated_at, deleted_at FR
 impl Reader<'_> {
     /// A task by ID, live or deleted.
     pub(crate) fn task(&self, id: TaskId) -> Result<Option<Task>> {
-        self.one_task(&format!("{TASK_SELECT} WHERE t.id = ?1"), &id.to_string())
+        let id = id.to_string();
+        Ok(self.tasks("WHERE t.id = ?1", &[&id])?.pop())
     }
 
     /// A live task by its short ID.
     pub(crate) fn task_by_short_id(&self, id: ShortId) -> Result<Option<Task>> {
         let short_id = i64::try_from(id.get()).unwrap_or(i64::MAX);
-        let sql = format!("{TASK_SELECT} WHERE t.short_id = ?1 AND t.deleted_at IS NULL");
-        let row = self
-            .conn
-            .query_row(&sql, params![short_id], RawTask::from_row)
-            .optional()
-            .map_err(read_error)?;
-        row.map(|raw| self.finish_task(raw)).transpose()
+        Ok(self
+            .tasks(
+                "WHERE t.short_id = ?1 AND t.deleted_at IS NULL",
+                &[&short_id],
+            )?
+            .pop())
     }
 
     /// The live subtasks of `parent`, oldest first.
     pub(crate) fn subtasks(&self, parent: TaskId) -> Result<Vec<Task>> {
+        let parent = parent.to_string();
         self.tasks(
-            &format!(
-                "{TASK_SELECT} WHERE t.parent_id = ?1 AND t.deleted_at IS NULL
-                 ORDER BY t.created_at, t.id"
-            ),
-            params![parent.to_string()],
+            "WHERE t.parent_id = ?1 AND t.deleted_at IS NULL",
+            &[&parent],
         )
     }
 
     /// Every live task, oldest first.
     pub(crate) fn live_tasks(&self) -> Result<Vec<Task>> {
-        self.tasks(
-            &format!("{TASK_SELECT} WHERE t.deleted_at IS NULL ORDER BY t.created_at, t.id"),
-            params![],
-        )
+        self.tasks("WHERE t.deleted_at IS NULL", &[])
     }
 
     /// The live project with this name, compared without regard to case.
@@ -84,8 +84,8 @@ impl Reader<'_> {
         row.map(RawNamed::tag).transpose()
     }
 
-    /// The names of every tag linked to the task, including tags whose row
-    /// is soft-deleted.
+    /// The (tag ID, name) of every tag linked to the task, including tags
+    /// whose row is soft-deleted. Used by the writer to sync links.
     pub(super) fn linked_tags(&self, task: &str) -> Result<Vec<(String, String)>> {
         let mut stmt = self
             .conn
@@ -100,74 +100,79 @@ impl Reader<'_> {
             .map_err(read_error)
     }
 
-    fn one_task(&self, sql: &str, key: &str) -> Result<Option<Task>> {
-        let row = self
-            .conn
-            .query_row(sql, params![key], RawTask::from_row)
-            .optional()
-            .map_err(read_error)?;
-        row.map(|raw| self.finish_task(raw)).transpose()
-    }
-
-    fn tasks(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Task>> {
-        let mut stmt = self.conn.prepare(sql).map_err(read_error)?;
+    /// The tasks matching `filter` (a `WHERE` clause on `t`), oldest first,
+    /// with their tags. Tags are loaded with one query for all of them.
+    fn tasks(&self, filter: &str, params: &[&dyn ToSql]) -> Result<Vec<Task>> {
+        let sql = format!("{TASK_SELECT} {filter} ORDER BY t.created_at, t.id");
+        let mut stmt = self.conn.prepare(&sql).map_err(read_error)?;
         let raws = stmt
             .query_map(params, RawTask::from_row)
             .map_err(read_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(read_error)?;
-        raws.into_iter().map(|raw| self.finish_task(raw)).collect()
+        if raws.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tags = self.tags_of(filter, params)?;
+        raws.into_iter()
+            .map(|raw| {
+                let links = tags.remove(&raw.id).unwrap_or_default();
+                raw.into_task(links)
+            })
+            .collect()
     }
 
-    /// Converts a raw row and loads the task's tags.
-    fn finish_task(&self, raw: RawTask) -> Result<Task> {
-        let field = Field {
-            table: "tasks",
-            key: &raw.id,
-        };
-        let tags = self
-            .linked_tags(&raw.id)?
-            .iter()
-            .map(|(_, name)| field.tag_name("tags", name))
-            .collect::<Result<BTreeSet<_>>>()?;
-        let project = match (&raw.project_id, &raw.project_name) {
-            (Some(id), Some(name)) => Some(ProjectRef {
-                id: field.project_id("project_id", id)?,
-                name: field.project_name("project_id", name)?,
-            }),
-            _ => None,
-        };
-        let short_id = u64::try_from(raw.short_id)
-            .ok()
-            .and_then(ShortId::new)
-            .ok_or_else(|| bad(field, "short_id"))?;
-        Ok(Task {
-            id: field.task_id("id", &raw.id)?,
-            short_id,
-            title: field.title("title", &raw.title)?,
-            notes: raw.notes,
-            status: field.status(&raw.status, raw.completed_at.as_deref())?,
-            priority: field.priority("priority", raw.priority)?,
-            schedule: field.schedule(
-                raw.due_date.as_deref(),
-                raw.recur_rule.as_deref(),
-                raw.recur_anchor.as_deref(),
-            )?,
-            project,
-            tags,
-            parent: raw
-                .parent_id
-                .as_deref()
-                .map(|id| field.task_id("parent_id", id))
-                .transpose()?,
-            created_at: field.timestamp("created_at", &raw.created_at)?,
-            updated_at: field.timestamp("updated_at", &raw.updated_at)?,
-            deleted_at: raw
-                .deleted_at
-                .as_deref()
-                .map(|t| field.timestamp("deleted_at", t))
-                .transpose()?,
-        })
+    /// The tag names linked to every task matching `filter`, by task ID.
+    fn tags_of(
+        &self,
+        filter: &str,
+        params: &[&dyn ToSql],
+    ) -> Result<HashMap<String, BTreeSet<TagName>>> {
+        let sql = format!(
+            "SELECT tt.task_id, g.id, g.name FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+             WHERE tt.task_id IN (SELECT t.id FROM tasks t {filter})"
+        );
+        let mut stmt = self.conn.prepare(&sql).map_err(read_error)?;
+        let rows = stmt
+            .query_map(params, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Value>(2)?,
+                ))
+            })
+            .map_err(read_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(read_error)?;
+        let mut tags: HashMap<String, BTreeSet<TagName>> = HashMap::new();
+        for (task, tag_id, name) in rows {
+            // A bad name is reported against the tag row that holds it.
+            let field = Field {
+                table: "tags",
+                key: &tag_id,
+            };
+            let name = field.tag_name("name", text(field, &name, "name")?)?;
+            tags.entry(task).or_default().insert(name);
+        }
+        Ok(tags)
+    }
+}
+
+/// Whether SQLite gave up waiting for another connection's lock.
+pub(super) fn is_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+pub(super) fn read_error(source: rusqlite::Error) -> Error {
+    if is_busy(&source) {
+        return Error::DatabaseBusy;
+    }
+    Error::Database {
+        context: "cannot read the database".to_string(),
+        source,
     }
 }
 
@@ -179,37 +184,71 @@ fn bad(field: Field<'_>, column: &'static str) -> Error {
     }
 }
 
-pub(super) fn read_error(source: rusqlite::Error) -> Error {
-    Error::Database {
-        context: "cannot read the database".to_string(),
-        source,
+/// A TEXT value.
+fn text<'v>(field: Field<'_>, value: &'v Value, column: &'static str) -> Result<&'v str> {
+    match value {
+        Value::Text(text) => Ok(text),
+        _ => Err(bad(field, column)),
+    }
+}
+
+/// A TEXT value or NULL.
+fn opt_text<'v>(
+    field: Field<'_>,
+    value: &'v Value,
+    column: &'static str,
+) -> Result<Option<&'v str>> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Text(text) => Ok(Some(text)),
+        _ => Err(bad(field, column)),
+    }
+}
+
+/// An INTEGER value.
+fn integer(field: Field<'_>, value: &Value, column: &'static str) -> Result<i64> {
+    match value {
+        Value::Integer(n) => Ok(*n),
+        _ => Err(bad(field, column)),
+    }
+}
+
+/// The row's primary key as text, for error messages. TEXT keys are used
+/// as they are; anything else is shown as SQLite would print it.
+fn key_text(value: Value) -> String {
+    match value {
+        Value::Text(text) => text,
+        Value::Integer(n) => n.to_string(),
+        Value::Real(x) => x.to_string(),
+        Value::Null => "NULL".to_string(),
+        Value::Blob(_) => "<blob>".to_string(),
     }
 }
 
 /// A task row as SQLite returns it, before validation.
 struct RawTask {
     id: String,
-    short_id: i64,
-    title: String,
-    notes: Option<String>,
-    status: String,
-    priority: i64,
-    due_date: Option<String>,
-    recur_rule: Option<String>,
-    recur_anchor: Option<String>,
-    completed_at: Option<String>,
-    created_at: String,
-    updated_at: String,
-    deleted_at: Option<String>,
-    parent_id: Option<String>,
-    project_id: Option<String>,
-    project_name: Option<String>,
+    short_id: Value,
+    title: Value,
+    notes: Value,
+    status: Value,
+    priority: Value,
+    due_date: Value,
+    recur_rule: Value,
+    recur_anchor: Value,
+    completed_at: Value,
+    created_at: Value,
+    updated_at: Value,
+    deleted_at: Value,
+    parent_id: Value,
+    project_id: Value,
+    project_name: Value,
 }
 
 impl RawTask {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            id: row.get(0)?,
+            id: key_text(row.get(0)?),
             short_id: row.get(1)?,
             title: row.get(2)?,
             notes: row.get(3)?,
@@ -227,21 +266,80 @@ impl RawTask {
             project_name: row.get(15)?,
         })
     }
+
+    /// Checks every value and builds the task.
+    fn into_task(self, tags: BTreeSet<TagName>) -> Result<Task> {
+        let f = Field {
+            table: "tasks",
+            key: &self.id,
+        };
+        let project = match opt_text(f, &self.project_id, "project_id")? {
+            None => None,
+            Some(id) => {
+                // A project ID that points at no project (possible only with
+                // foreign keys turned off) is reported, not silently dropped.
+                let name = opt_text(f, &self.project_name, "project_id")?
+                    .ok_or_else(|| bad(f, "project_id"))?;
+                Some(ProjectRef {
+                    id: f.project_id("project_id", id)?,
+                    name: f.project_name("project_id", name)?,
+                })
+            }
+        };
+        let short_id = u64::try_from(integer(f, &self.short_id, "short_id")?)
+            .ok()
+            .and_then(ShortId::new)
+            .ok_or_else(|| bad(f, "short_id"))?;
+        Ok(Task {
+            id: f.task_id("id", &self.id)?,
+            short_id,
+            title: f.title("title", text(f, &self.title, "title")?)?,
+            notes: opt_text(f, &self.notes, "notes")?.map(str::to_string),
+            status: f.status(
+                text(f, &self.status, "status")?,
+                opt_text(f, &self.completed_at, "completed_at")?,
+            )?,
+            priority: f.priority("priority", integer(f, &self.priority, "priority")?)?,
+            schedule: f.schedule(
+                opt_text(f, &self.due_date, "due_date")?,
+                opt_text(f, &self.recur_rule, "recur_rule")?,
+                opt_text(f, &self.recur_anchor, "recur_anchor")?,
+            )?,
+            project,
+            tags,
+            parent: opt_text(f, &self.parent_id, "parent_id")?
+                .map(|id| f.task_id("parent_id", id))
+                .transpose()?,
+            created_at: f.timestamp("created_at", text(f, &self.created_at, "created_at")?)?,
+            updated_at: f.timestamp("updated_at", text(f, &self.updated_at, "updated_at")?)?,
+            deleted_at: opt_text(f, &self.deleted_at, "deleted_at")?
+                .map(|t| f.timestamp("deleted_at", t))
+                .transpose()?,
+        })
+    }
 }
 
 /// A project or tag row (same columns) before validation.
 struct RawNamed {
     id: String,
-    name: String,
-    created_at: String,
-    updated_at: String,
-    deleted_at: Option<String>,
+    name: Value,
+    created_at: Value,
+    updated_at: Value,
+    deleted_at: Value,
+}
+
+/// The checked columns shared by projects and tags.
+struct Named<'a> {
+    name: &'a str,
+    created_at: jiff::Timestamp,
+    updated_at: jiff::Timestamp,
+    deleted_at: Option<jiff::Timestamp>,
 }
 
 impl RawNamed {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            id: row.get(0)?,
+            id: key_text(row.get(0)?),
             name: row.get(1)?,
             created_at: row.get(2)?,
             updated_at: row.get(3)?,
@@ -249,39 +347,48 @@ impl RawNamed {
         })
     }
 
-    fn project(self) -> Result<Project> {
-        let field = Field {
-            table: "projects",
+    fn check(&self, table: &'static str) -> Result<Named<'_>> {
+        let f = Field {
+            table,
             key: &self.id,
         };
-        Ok(Project {
-            id: field.project_id("id", &self.id)?,
-            name: field.project_name("name", &self.name)?,
-            created_at: field.timestamp("created_at", &self.created_at)?,
-            updated_at: field.timestamp("updated_at", &self.updated_at)?,
-            deleted_at: self
-                .deleted_at
-                .as_deref()
-                .map(|t| field.timestamp("deleted_at", t))
+        Ok(Named {
+            name: text(f, &self.name, "name")?,
+            created_at: f.timestamp("created_at", text(f, &self.created_at, "created_at")?)?,
+            updated_at: f.timestamp("updated_at", text(f, &self.updated_at, "updated_at")?)?,
+            deleted_at: opt_text(f, &self.deleted_at, "deleted_at")?
+                .map(|t| f.timestamp("deleted_at", t))
                 .transpose()?,
         })
     }
 
+    fn project(self) -> Result<Project> {
+        let named = self.check("projects")?;
+        let f = Field {
+            table: "projects",
+            key: &self.id,
+        };
+        Ok(Project {
+            id: f.project_id("id", &self.id)?,
+            name: f.project_name("name", named.name)?,
+            created_at: named.created_at,
+            updated_at: named.updated_at,
+            deleted_at: named.deleted_at,
+        })
+    }
+
     fn tag(self) -> Result<Tag> {
-        let field = Field {
+        let named = self.check("tags")?;
+        let f = Field {
             table: "tags",
             key: &self.id,
         };
         Ok(Tag {
-            id: field.tag_id("id", &self.id)?,
-            name: field.tag_name("name", &self.name)?,
-            created_at: field.timestamp("created_at", &self.created_at)?,
-            updated_at: field.timestamp("updated_at", &self.updated_at)?,
-            deleted_at: self
-                .deleted_at
-                .as_deref()
-                .map(|t| field.timestamp("deleted_at", t))
-                .transpose()?,
+            id: f.tag_id("id", &self.id)?,
+            name: f.tag_name("name", named.name)?,
+            created_at: named.created_at,
+            updated_at: named.updated_at,
+            deleted_at: named.deleted_at,
         })
     }
 }

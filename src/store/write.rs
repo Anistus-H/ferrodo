@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use rusqlite::{Connection, ToSql, params};
 
-use super::read::Reader;
+use super::read::{Reader, is_busy};
 use super::rows::{date_text, timestamp_text};
 use crate::error::{Error, Result};
 use crate::model::{Priority, Project, ShortId, Tag, Task};
@@ -381,6 +381,9 @@ impl TaskValues {
 }
 
 pub(super) fn write_error(source: rusqlite::Error) -> Error {
+    if is_busy(&source) {
+        return Error::DatabaseBusy;
+    }
     Error::Database {
         context: "cannot write to the database".to_string(),
         source,

@@ -7,6 +7,7 @@ mod migrations;
 #[allow(dead_code)]
 mod read;
 mod rows;
+mod undo;
 #[allow(dead_code)]
 mod write;
 
@@ -144,8 +145,30 @@ impl Store {
         };
         let value = f(&mut writer)?;
         writer.finish()?;
+        undo::trim(&tx, op.undo_depth)?;
         tx.commit().map_err(write::write_error)?;
         Ok(value)
+    }
+
+    /// Undoes the newest operation, in one `BEGIN IMMEDIATE` transaction,
+    /// and returns its description; `None` if there is nothing to undo.
+    /// Restored rows get `updated_at = now`. Undo itself is not logged, so
+    /// there is no redo.
+    #[allow(dead_code)] // first used by the service (PR 3.2)
+    pub(crate) fn undo(&mut self, now: Timestamp) -> Result<Option<String>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(write::write_error)?;
+        let description = undo::undo_newest(&tx, &rows::timestamp_text(now))?;
+        tx.commit().map_err(write::write_error)?;
+        Ok(description)
+    }
+
+    /// Shortens the lock wait so busy-database tests run quickly.
+    #[cfg(test)]
+    fn set_busy_timeout(&self, wait: Duration) {
+        self.conn.busy_timeout(wait).unwrap();
     }
 }
 

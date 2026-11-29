@@ -451,3 +451,269 @@ fn hand_edited_bad_values_are_reported() {
         }
     ));
 }
+
+// ---- undo --------------------------------------------------------------
+
+fn undo_at() -> Timestamp {
+    ts("2026-10-09T15:00:00.000Z")
+}
+
+fn count(store: &Store, sql: &str) -> i64 {
+    store.conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+#[test]
+fn undo_with_an_empty_log_does_nothing() {
+    let (_tmp, mut store) = store();
+    assert_eq!(store.undo(undo_at()).unwrap(), None);
+}
+
+#[test]
+fn undo_removes_inserted_rows_in_the_right_order() {
+    let (_tmp, mut store) = store();
+    let work = project("work", 1);
+    let mut t = task(1, "x");
+    t.project = Some(ProjectRef {
+        id: work.id,
+        name: work.name.clone(),
+    });
+    t.tags = names(&["a"]);
+    store
+        .write(&op("add"), |w| {
+            w.insert_project(&work)?;
+            w.insert_tag(&tag("a", 10))?;
+            take_id(w)?;
+            w.insert_task(&t)?;
+            w.set_description("add 1".to_string());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.undo(undo_at()).unwrap().as_deref(), Some("add 1"));
+    for table in ["tasks", "projects", "tags", "task_tags", "undo_log"] {
+        assert_eq!(
+            count(&store, &format!("SELECT count(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+}
+
+#[test]
+fn undo_restores_old_values_with_a_new_updated_at() {
+    let (_tmp, mut store) = store();
+    seed(&mut store);
+    let mut t = task(1, "Old");
+    t.tags = names(&["a", "b"]);
+    t.priority = Some(Priority::Low);
+    store.write(&op("add"), |w| w.insert_task(&t)).unwrap();
+
+    let mut edited = t.clone();
+    edited.title = Title::new("New").unwrap();
+    edited.priority = Some(Priority::High);
+    edited.tags = names(&["c"]);
+    edited.updated_at = ts("2026-10-09T14:00:00.000Z");
+    store
+        .write(&op("edit 1"), |w| w.update_task(&edited))
+        .unwrap();
+
+    assert_eq!(store.undo(undo_at()).unwrap().as_deref(), Some("edit 1"));
+    let restored = store.read(|r| r.task(t.id)).unwrap().unwrap();
+    let mut expected = t.clone();
+    expected.updated_at = undo_at();
+    assert_eq!(restored, expected);
+}
+
+#[test]
+fn undo_brings_back_a_soft_deleted_task() {
+    let (_tmp, mut store) = store();
+    let t = task(1, "x");
+    store.write(&op("add"), |w| w.insert_task(&t)).unwrap();
+    let mut deleted = t.clone();
+    deleted.deleted_at = Some(now());
+    store
+        .write(&op("delete 1"), |w| w.update_task(&deleted))
+        .unwrap();
+    store.undo(undo_at()).unwrap();
+    let back = store.read(|r| r.task_by_short_id(t.short_id)).unwrap();
+    assert!(back.is_some_and(|b| b.deleted_at.is_none()));
+}
+
+#[test]
+fn undo_goes_back_one_group_at_a_time() {
+    let (_tmp, mut store) = store();
+    store
+        .write(&op("first"), |w| w.insert_task(&task(1, "a")))
+        .unwrap();
+    store
+        .write(&op("second"), |w| w.insert_task(&task(2, "b")))
+        .unwrap();
+    assert_eq!(store.undo(undo_at()).unwrap().as_deref(), Some("second"));
+    assert_eq!(store.undo(undo_at()).unwrap().as_deref(), Some("first"));
+    assert_eq!(store.undo(undo_at()).unwrap(), None);
+}
+
+#[test]
+fn undo_restores_text_exactly() {
+    let (_tmp, mut store) = store();
+    let mut t = task(1, r#"Say "hi" \ to José ✓"#);
+    t.notes = Some("line1\nline2 \"q\" \\ é ✓\t".to_string());
+    store.write(&op("add"), |w| w.insert_task(&t)).unwrap();
+    let mut edited = t.clone();
+    edited.title = Title::new("plain").unwrap();
+    edited.notes = None;
+    store
+        .write(&op("edit"), |w| w.update_task(&edited))
+        .unwrap();
+    store.undo(undo_at()).unwrap();
+    let back = store.read(|r| r.task(t.id)).unwrap().unwrap();
+    assert_eq!(back.title, t.title);
+    assert_eq!(back.notes, t.notes);
+}
+
+#[test]
+fn undo_never_gives_a_short_id_back() {
+    let (_tmp, mut store) = store();
+    let first = store.write(&op("add"), take_id).unwrap();
+    store.undo(undo_at()).unwrap();
+    let second = store.write(&op("add"), take_id).unwrap();
+    assert_eq!((first.get(), second.get()), (1, 2));
+}
+
+#[test]
+fn the_log_keeps_only_the_newest_groups() {
+    let (_tmp, mut store) = store();
+    for n in 1..=3 {
+        let op = Operation {
+            undo_depth: 2,
+            ..op(&format!("add {n}"))
+        };
+        store.write(&op, |w| w.insert_task(&task(n, "x"))).unwrap();
+    }
+    assert_eq!(
+        count(&store, "SELECT count(DISTINCT group_id) FROM undo_log"),
+        2
+    );
+    assert_eq!(store.undo(undo_at()).unwrap().as_deref(), Some("add 3"));
+    assert_eq!(store.undo(undo_at()).unwrap().as_deref(), Some("add 2"));
+    assert_eq!(store.undo(undo_at()).unwrap(), None);
+}
+
+/// A second connection that holds the write lock until dropped.
+fn hold_write_lock(tmp: &tempfile::TempDir) -> rusqlite::Connection {
+    let other = rusqlite::Connection::open(tmp.path().join("ferrodo.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    other
+}
+
+#[test]
+fn a_held_lock_gives_a_busy_error() {
+    let (tmp, mut store) = store();
+    store.set_busy_timeout(std::time::Duration::from_millis(50));
+    let _lock = hold_write_lock(&tmp);
+    let err = store.write(&op("add"), take_id).unwrap_err();
+    assert!(matches!(err, Error::DatabaseBusy), "{err:?}");
+    assert_eq!(err.hint(), Some("another fdo is writing; try again"));
+    let err = store.undo(undo_at()).unwrap_err();
+    assert!(matches!(err, Error::DatabaseBusy), "{err:?}");
+}
+
+#[test]
+fn reading_works_while_another_process_writes() {
+    let (tmp, mut store) = store();
+    store
+        .write(&op("add"), |w| w.insert_task(&task(1, "x")))
+        .unwrap();
+    let _lock = hold_write_lock(&tmp);
+    // `Reader::live_tasks` itself is tied to one reader lifetime and does
+    // not fit `Store::read`, so the closure stays.
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    let live = store.read(|r| r.live_tasks()).unwrap();
+    assert_eq!(live.len(), 1);
+}
+
+#[test]
+fn values_of_the_wrong_type_are_reported() {
+    let (_tmp, mut store) = store();
+    let t = task(1, "x");
+    store.write(&op("add"), |w| w.insert_task(&t)).unwrap();
+    let key = t.id.to_string();
+    for (column, value) in [
+        ("priority", "2.5"), // passes the schema CHECK, but is not an integer
+        ("short_id", "'abc'"),
+        ("notes", "x'00ff'"), // a BLOB
+    ] {
+        store
+            .conn
+            .execute(
+                &format!("UPDATE tasks SET {column} = {value} WHERE id = ?1"),
+                params![key],
+            )
+            .unwrap();
+        match store.read(|r| r.task(t.id)).unwrap_err() {
+            Error::BadRow {
+                table,
+                key: got,
+                column: bad,
+            } => {
+                assert_eq!((table, got.as_str(), bad), ("tasks", key.as_str(), column));
+            }
+            other => panic!("{column}: {other:?}"),
+        }
+        store
+            .conn
+            .execute(
+                "UPDATE tasks SET priority = 0, short_id = 1, notes = NULL WHERE id = ?1",
+                params![key],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn many_tasks_load_with_their_own_tags() {
+    let (_tmp, mut store) = store();
+    seed(&mut store);
+    let tasks: Vec<Task> = (1..=50)
+        .map(|n| {
+            let mut t = task(n, "x");
+            t.tags = match n % 3 {
+                0 => names(&[]),
+                1 => names(&["a"]),
+                _ => names(&["b", "c"]),
+            };
+            t
+        })
+        .collect();
+    store
+        .write(&op("add"), |w| {
+            tasks.iter().try_for_each(|t| w.insert_task(t))
+        })
+        .unwrap();
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    // see reading_works_while_another_process_writes
+    let live = store.read(|r| r.live_tasks()).unwrap();
+    assert_eq!(live, tasks);
+}
+
+#[test]
+#[ignore = "timing only: cargo test --release -- --ignored live_tasks_timing --nocapture"]
+fn live_tasks_timing() {
+    let (_tmp, mut store) = store();
+    seed(&mut store);
+    let tasks: Vec<Task> = (1..=5000)
+        .map(|n| {
+            let mut t = task(n, "x");
+            t.tags = names(&["a", "b"]);
+            t
+        })
+        .collect();
+    store
+        .write(&op("add"), |w| {
+            tasks.iter().try_for_each(|t| w.insert_task(t))
+        })
+        .unwrap();
+    let start = std::time::Instant::now();
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    let live = store.read(|r| r.live_tasks()).unwrap();
+    eprintln!("live_tasks: {} tasks in {:?}", live.len(), start.elapsed());
+}
