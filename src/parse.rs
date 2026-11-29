@@ -7,11 +7,13 @@
 //! error with the right hint.
 
 mod date;
+mod quick_add;
 mod recur;
 #[allow(dead_code)] // used by quick_add/edit (next tasks)
 mod token;
 
 pub use date::parse_date;
+pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
 
 use jiff::civil::Weekday;

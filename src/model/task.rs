@@ -9,7 +9,7 @@ use jiff::civil::Date;
 use crate::model::{Priority, ProjectRef, Recurrence, ShortId, Status, TagName, TaskId};
 
 /// The longest allowed title, in characters.
-const MAX_TITLE_CHARS: usize = 500;
+pub(crate) const MAX_TITLE_CHARS: usize = 500;
 
 /// A task title: one line of 1 to 500 characters, words separated by single
 /// spaces, with no surrounding whitespace.
