@@ -12,7 +12,7 @@ use jiff::civil::Date;
 use super::parse_date;
 use super::token::{Mode, Token, classify};
 use crate::error::{Error, Result};
-use crate::model::{Priority, ProjectName, TagName};
+use crate::model::{Priority, ProjectName, TagName, Task};
 
 /// Hint for a bad `by:` value.
 const BY_HINT: &str = "try: today, fri, +3d, 2026-10-20, week";
@@ -74,7 +74,9 @@ pub struct Filter {
     pub priority: FieldMatch<Priority>,
     /// `due:`, `by:`
     pub due: DueMatch,
-    /// Other words, lowercased: each must appear in the title or the notes.
+    /// Other words, lowercased (Unicode-aware, see `fold`): each must appear
+    /// in the title or the notes. Matching is done in memory; SQLite's
+    /// `lower()` folds only ASCII and would disagree.
     pub words: Vec<String>,
 }
 
@@ -136,7 +138,7 @@ pub fn parse_filter(input: &str, today: Date) -> Result<Filter> {
             }
             if key.eq_ignore_ascii_case("every") {
                 // Not a filter key: plain text, like any other word.
-                filter.words.push(word.to_lowercase());
+                filter.words.push(fold(word));
                 continue;
             }
         }
@@ -144,11 +146,11 @@ pub fn parse_filter(input: &str, today: Date) -> Result<Filter> {
         match classify(word, Mode::Filter, today)? {
             Token::Word(text) => {
                 if !text.is_empty() {
-                    filter.words.push(text.to_lowercase());
+                    filter.words.push(fold(&text));
                 }
             }
             // `every:` was taken above; treat these as text to be safe.
-            Token::Every(_) | Token::NoEvery => filter.words.push(word.to_lowercase()),
+            Token::Every(_) | Token::NoEvery => filter.words.push(fold(word)),
             Token::Project(name) => {
                 once(&mut project_word, word, "projects")?;
                 filter.project = FieldMatch::Is(name);
@@ -188,6 +190,24 @@ pub fn parse_filter(input: &str, today: Date) -> Result<Filter> {
     Ok(filter)
 }
 
+/// Lowercases text for case-insensitive search. The query and the task
+/// text both go through this, so they always agree. Two letters need care:
+/// `İ` would become `i` plus a combining dot (so `istanbul` would miss it),
+/// and a final `Σ` would become `ς` (so a half-typed `ΚΑΣ` would stop
+/// matching `ΚΑΣΑ`). Lowercasing one character at a time skips the
+/// final-sigma rule, and both are mapped to their plain forms.
+fn fold(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            'İ' => folded.push('i'),
+            'ς' => folded.push('σ'),
+            _ => folded.extend(c.to_lowercase()),
+        }
+    }
+    folded
+}
+
 /// Records the word that sets a single-value filter, refusing a second one.
 fn once<'a>(seen: &mut Option<&'a str>, word: &'a str, what: &'static str) -> Result<()> {
     if let Some(first) = seen {
@@ -218,11 +238,70 @@ fn refuse_conflict(
     Ok(())
 }
 
+impl Filter {
+    /// Whether `task` passes every part of the filter. `default_status` is
+    /// used when the filter has no `is:`: the open views pass
+    /// [`StatusMatch::Open`], the Done view [`StatusMatch::Done`].
+    ///
+    /// Deleted tasks never match. Subtasks are checked on their own; showing
+    /// a parent as context is the view's job.
+    #[must_use]
+    pub fn matches(&self, task: &Task, default_status: StatusMatch) -> bool {
+        if task.is_deleted() {
+            return false;
+        }
+        let status_ok = match self.status.unwrap_or(default_status) {
+            StatusMatch::Open => !task.status.is_done(),
+            StatusMatch::Done => task.status.is_done(),
+            StatusMatch::All => true,
+        };
+        // Project names are unique regardless of case, so `@Work` finds `work`.
+        let project_ok = match &self.project {
+            FieldMatch::Any => true,
+            FieldMatch::Is(name) => task
+                .project
+                .as_ref()
+                .is_some_and(|p| p.name.as_str().eq_ignore_ascii_case(name.as_str())),
+            FieldMatch::Missing => task.project.is_none(),
+        };
+        let tags_ok =
+            self.has_tags.is_subset(&task.tags) && self.lacks_tags.is_disjoint(&task.tags);
+        let priority_ok = match &self.priority {
+            FieldMatch::Any => true,
+            FieldMatch::Is(p) => task.priority == Some(*p),
+            FieldMatch::Missing => task.priority.is_none(),
+        };
+        let due = task.schedule.due();
+        let due_ok = match self.due {
+            DueMatch::Any => true,
+            DueMatch::On(date) => due == Some(date),
+            DueMatch::OnOrBefore(date) => due.is_some_and(|d| d <= date),
+            DueMatch::Before(date) => due.is_some_and(|d| d < date),
+            DueMatch::Missing => due.is_none(),
+        };
+        status_ok && project_ok && tags_ok && priority_ok && due_ok && self.text_matches(task)
+    }
+
+    /// Every word appears in the title or the notes, ignoring case.
+    fn text_matches(&self, task: &Task) -> bool {
+        if self.words.is_empty() {
+            return true;
+        }
+        let title = fold(task.title.as_str());
+        let notes = fold(task.notes.as_deref().unwrap_or_default());
+        self.words
+            .iter()
+            .all(|word| title.contains(word.as_str()) || notes.contains(word.as_str()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Error;
+    use crate::model::{ProjectId, ProjectRef, Schedule, ShortId, Status, TaskId, Title};
     use crate::parse::token::DATE_HINT_FILTER;
+    use jiff::Timestamp;
 
     fn d(s: &str) -> Date {
         s.parse().unwrap()
@@ -370,6 +449,192 @@ mod tests {
                 matches!(err, Error::InvalidToken { what: "date", .. }),
                 "{input}"
             );
+        }
+    }
+
+    // ---- matching --------------------------------------------------------
+
+    fn now() -> Timestamp {
+        "2026-10-09T10:00:00Z".parse().unwrap()
+    }
+
+    /// An open task with only a title.
+    fn task(title: &str) -> Task {
+        Task {
+            id: TaskId::from_parts(now(), 1),
+            short_id: ShortId::new(1).unwrap(),
+            title: Title::new(title).unwrap(),
+            notes: None,
+            status: Status::Open,
+            priority: None,
+            schedule: Schedule::Unscheduled,
+            project: None,
+            tags: BTreeSet::new(),
+            parent: None,
+            created_at: now(),
+            updated_at: now(),
+            deleted_at: None,
+        }
+    }
+
+    fn done(mut task: Task) -> Task {
+        task.status = Status::Done {
+            completed_at: now(),
+        };
+        task
+    }
+
+    fn in_project(mut task: Task, name: &str) -> Task {
+        task.project = Some(ProjectRef {
+            id: ProjectId::from_parts(now(), 2),
+            name: ProjectName::new(name).unwrap(),
+        });
+        task
+    }
+
+    fn due(mut task: Task, date: &str) -> Task {
+        task.schedule = Schedule::Due(d(date));
+        task
+    }
+
+    /// Matches with the default of the open views.
+    fn m(filter: &str, task: &Task) -> bool {
+        f(filter).matches(task, StatusMatch::Open)
+    }
+
+    #[test]
+    fn status_comes_from_the_view_unless_given() {
+        let open = task("x");
+        let finished = done(task("x"));
+        assert!(m("", &open));
+        assert!(!m("", &finished));
+        assert!(f("").matches(&finished, StatusMatch::Done));
+        assert!(!f("").matches(&open, StatusMatch::Done));
+        assert!(m("is:all", &open) && m("is:all", &finished));
+        assert!(f("is:open").matches(&open, StatusMatch::Done));
+        assert!(!f("is:open").matches(&finished, StatusMatch::Done));
+    }
+
+    #[test]
+    fn deleted_tasks_never_match() {
+        let mut deleted = task("x");
+        deleted.deleted_at = Some(now());
+        assert!(!m("", &deleted));
+        assert!(!m("is:all", &deleted));
+    }
+
+    #[test]
+    fn projects() {
+        let work = in_project(task("x"), "work");
+        let loose = task("x");
+        assert!(m("@work", &work));
+        assert!(m("@WORK", &work));
+        assert!(!m("@home", &work));
+        assert!(!m("@none", &work));
+        assert!(m("@none", &loose));
+        assert!(!m("@work", &loose));
+    }
+
+    #[test]
+    fn required_and_excluded_tags() {
+        let mut tagged = task("x");
+        tagged.tags = tags(&["a", "b"]);
+        for (filter, expected) in [
+            ("+a", true),
+            ("+a +b", true),
+            ("+a +c", false),
+            ("-c", true),
+            ("-a", false),
+            ("+a -c", true),
+        ] {
+            assert_eq!(m(filter, &tagged), expected, "{filter}");
+        }
+    }
+
+    #[test]
+    fn priorities() {
+        let mut high = task("x");
+        high.priority = Some(Priority::High);
+        assert!(m("p:h", &high));
+        assert!(!m("p:l", &high));
+        assert!(!m("p:none", &high));
+        assert!(m("p:none", &task("x")));
+    }
+
+    #[test]
+    fn due_dates() {
+        let tasks = [
+            due(task("x"), "2026-10-08"), // yesterday (overdue)
+            due(task("x"), "2026-10-09"), // today
+            due(task("x"), "2026-10-16"), // Friday
+            task("x"),                    // no due date
+        ];
+        let table = [
+            ("due:fri", [false, false, true, false]),
+            ("by:fri", [true, true, true, false]),
+            ("by:today", [true, true, false, false]), // the Today view
+            ("due:overdue", [true, false, false, false]),
+            ("due:none", [false, false, false, true]),
+        ];
+        for (filter, expected) in table {
+            let got = tasks.each_ref().map(|t| m(filter, t));
+            assert_eq!(got, expected, "{filter}");
+        }
+    }
+
+    #[test]
+    fn text_in_title_or_notes() {
+        let login = task("Fix LOGIN bug");
+        assert!(m("login", &login));
+        assert!(m("fix bug", &login));
+        assert!(!m("logout", &login));
+        assert!(!m("fix logout", &login));
+
+        let mut no_notes = task("x");
+        no_notes.notes = None;
+        let mut empty_notes = task("x");
+        empty_notes.notes = Some(String::new());
+        let mut notes = task("x");
+        notes.notes = Some("call Été".to_string());
+        for filter in ["été", "ÉTÉ"] {
+            assert!(!m(filter, &no_notes), "{filter}");
+            assert!(!m(filter, &empty_notes), "{filter}");
+            assert!(m(filter, &notes), "{filter}");
+        }
+
+        // Lowercasing that changes the length must not panic.
+        let _ = m("STRASSE", &task("straße"));
+    }
+
+    #[test]
+    fn letters_whose_lowercase_is_special_still_match() {
+        // `İ` lowercases to `i` plus a combining dot in Rust; searching
+        // `istanbul` must still find it, in either direction.
+        let istanbul = task("İstanbul trip");
+        assert!(m("istanbul", &istanbul));
+        assert!(m("İSTANBUL", &istanbul));
+        assert!(m("İstanbul", &task("istanbul trip")));
+        // A final `Σ` in the query lowercases to `ς`; a word being typed
+        // must keep matching the `σ` inside the title, and the other way.
+        assert!(m("ΚΑΣ", &task("ΚΑΣΑ")));
+        assert!(m("κασ", &task("ΚΑΣΑ")));
+        assert!(m("ΚΑΣ", &task("κας")));
+    }
+
+    #[test]
+    fn all_parts_must_match() {
+        let mut full = due(in_project(task("Fix login"), "work"), "2026-10-16");
+        full.tags = [TagName::new("a").unwrap()].into();
+        full.priority = Some(Priority::High);
+        assert!(m("@work +a p:h by:fri login", &full));
+        for filter in [
+            "@home +a p:h by:fri login",
+            "@work +b p:h by:fri login",
+            "@work +a p:l by:fri login",
+            "@work +a p:h by:thu login",
+            "@work +a p:h by:fri logout",
+        ] {
+            assert!(!m(filter, &full), "{filter}");
         }
     }
 }
