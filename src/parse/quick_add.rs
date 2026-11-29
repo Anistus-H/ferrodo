@@ -135,7 +135,7 @@ fn value_of(word: &str) -> &str {
 /// The due date implied by `every:` alone: today for an interval rule, the
 /// first day in the set on or after today for a weekday rule. `None` past
 /// year 9999.
-fn first_due(rule: RecurRule, today: Date) -> Option<Date> {
+pub(crate) fn first_due(rule: RecurRule, today: Date) -> Option<Date> {
     match rule {
         RecurRule::Every(_) => Some(today),
         RecurRule::On(days) => (0..7_i64)
@@ -144,7 +144,7 @@ fn first_due(rule: RecurRule, today: Date) -> Option<Date> {
     }
 }
 
-fn title(text: &str) -> Result<Title> {
+pub(crate) fn title(text: &str) -> Result<Title> {
     if text.chars().any(is_forbidden_in_title) {
         return Err(Error::InvalidTitle {
             reason: "contains control or invisible formatting characters",

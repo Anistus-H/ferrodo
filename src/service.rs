@@ -18,9 +18,11 @@ use crate::store::{Operation, Store, Writer};
 
 mod complete;
 mod delete;
+mod edit;
 
 pub use complete::{CompleteReport, ReopenReport};
 pub use delete::DeleteReport;
+pub use edit::{EditOptions, EditReport};
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +295,16 @@ pub(crate) mod test_support {
         service.store.write(&op, |w| w.update_task(task)).unwrap();
     }
 
+    pub(crate) fn project_named(service: &mut TaskService, name: &str) -> Option<Project> {
+        let name = ProjectName::new(name).unwrap();
+        service.store.read(|r| r.project_by_name(&name)).unwrap()
+    }
+
+    pub(crate) fn tag_named(service: &mut TaskService, name: &str) -> Option<Tag> {
+        let name = TagName::new(name).unwrap();
+        service.store.read(|r| r.tag_by_name(&name)).unwrap()
+    }
+
     /// A service with these settings (the default one is `service()`).
     pub(crate) fn service_with(settings: Settings) -> (tempfile::TempDir, TaskService) {
         let tmp = tempfile::tempdir().unwrap();
@@ -306,18 +318,8 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
-    use crate::model::{Priority, ProjectName, Schedule, TagName};
+    use crate::model::{Priority, Schedule, TagName};
     use crate::parse::parse_rule;
-
-    fn project_named(service: &mut TaskService, name: &str) -> Option<crate::model::Project> {
-        let name = ProjectName::new(name).unwrap();
-        service.store.read(|r| r.project_by_name(&name)).unwrap()
-    }
-
-    fn tag_named(service: &mut TaskService, name: &str) -> Option<crate::model::Tag> {
-        let name = TagName::new(name).unwrap();
-        service.store.read(|r| r.tag_by_name(&name)).unwrap()
-    }
 
     #[test]
     fn add_returns_the_saved_task() {

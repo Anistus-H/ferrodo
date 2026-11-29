@@ -21,6 +21,9 @@ pub use format::{format_draft, format_task};
 pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
 
+pub(crate) use quick_add::{first_due, title as parse_title};
+pub(crate) use token::RULE_HINT;
+
 use jiff::civil::Weekday;
 
 /// Reads a lowercase weekday name, short (`mon`) or full (`monday`).
