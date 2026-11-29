@@ -11,7 +11,7 @@ use std::ffi::OsString;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
+use jiff::{RoundMode, Timestamp, TimestampRound, Unit, ZonedDateTime};
 
 use crate::{Error, Result};
 
@@ -31,6 +31,30 @@ pub trait Clock: std::fmt::Debug + Send + Sync {
 
     /// Today's date in this clock's timezone.
     fn today(&self) -> Date;
+
+    /// "Now" and "today" from one reading of the clock, with `now` truncated
+    /// to milliseconds (the precision timestamps are stored with). Each
+    /// command takes one moment, so its "now" and "today" can never fall on
+    /// different sides of midnight.
+    fn moment(&self) -> Moment;
+}
+
+/// One reading of a [`Clock`]: the instant and the local date at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment {
+    /// The current instant, truncated to milliseconds.
+    pub now: Timestamp,
+    /// The local civil date at `now`.
+    pub today: Date,
+}
+
+/// Drops the sub-millisecond part of a timestamp.
+fn truncate_to_millis(t: Timestamp) -> Timestamp {
+    let millis = TimestampRound::new()
+        .smallest(Unit::Millisecond)
+        .mode(RoundMode::Trunc);
+    // Truncating to a coarser unit cannot overflow.
+    t.round(millis).unwrap_or(t)
 }
 
 /// The real clock: the operating system's time and timezone.
@@ -45,6 +69,13 @@ impl Clock for SystemClock {
     fn today(&self) -> Date {
         // Uses the system timezone (the `TZ` variable, if set, wins).
         ZonedDateTime::now().date()
+    }
+    fn moment(&self) -> Moment {
+        let zoned = ZonedDateTime::now();
+        Moment {
+            now: truncate_to_millis(zoned.timestamp()),
+            today: zoned.date(),
+        }
     }
 }
 
@@ -72,6 +103,12 @@ impl Clock for FixedClock {
 
     fn today(&self) -> Date {
         self.now.to_zoned_datetime(self.tz.clone()).date()
+    }
+    fn moment(&self) -> Moment {
+        Moment {
+            now: truncate_to_millis(self.now),
+            today: self.today(),
+        }
     }
 }
 
@@ -131,6 +168,35 @@ mod tests {
     const KOLKATA: &str = "IST-5:30";
     /// US Eastern: UTC-05:00, UTC-04:00 in summer (same rules as `America/New_York`).
     const NEW_YORK: &str = "EST5EDT,M3.2.0,M11.1.0";
+
+    #[test]
+    fn moment_truncates_now_to_milliseconds() {
+        let clock = FixedClock::new(ts("2026-10-09T10:00:00.123456Z"), TimeZone::UTC);
+        assert_eq!(
+            clock.moment(),
+            Moment {
+                now: ts("2026-10-09T10:00:00.123Z"),
+                today: date(2026, 10, 9),
+            }
+        );
+    }
+
+    #[test]
+    fn moment_takes_today_from_the_same_instant() {
+        // UTC-05:00 all year: 05:00 UTC is local midnight.
+        let before = FixedClock::new(ts("2026-10-10T04:59:59.999Z"), tz("EST5"));
+        let after = FixedClock::new(ts("2026-10-10T05:00:00.000Z"), tz("EST5"));
+        assert_eq!(before.moment().today, date(2026, 10, 9));
+        assert_eq!(after.moment().today, date(2026, 10, 10));
+    }
+
+    #[test]
+    fn system_moment_is_now_in_whole_milliseconds() {
+        let moment = SystemClock.moment();
+        assert_eq!(moment.now.subsec_nanosecond() % 1_000_000, 0);
+        let drift = Timestamp::now().duration_since(moment.now);
+        assert!(drift.abs() < SignedDuration::from_secs(5), "{drift:?}");
+    }
 
     #[test]
     fn fixed_clock_returns_the_given_instant() {
