@@ -7,13 +7,14 @@
 //! error with the right hint.
 
 mod date;
+mod edit;
 mod format;
 mod quick_add;
 mod recur;
-#[allow(dead_code)] // used by quick_add/edit (next tasks)
 mod token;
 
 pub use date::parse_date;
+pub use edit::{Change, EditChanges, parse_edit};
 pub use format::{format_draft, format_task};
 pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
