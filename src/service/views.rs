@@ -5,7 +5,7 @@
 //! since their text matching folds Unicode case, which SQLite can't.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -61,11 +61,8 @@ impl TaskService {
     /// [`Error::MultipleTokens`](crate::Error::MultipleTokens)), and database
     /// errors.
     pub fn view(&mut self, view: &View, filter: &str) -> Result<Vec<ViewRow>> {
-        let today = self.clock.moment().today;
+        let (tasks, today) = self.live_tasks()?;
         let filter = parse_filter(filter, today)?;
-        // The method path doesn't satisfy `read`'s higher-ranked closure bound.
-        #[allow(clippy::redundant_closure_for_method_calls)]
-        let tasks = self.store.read(|r| r.live_tasks())?;
         let layout = layout(
             &tasks,
             view,
@@ -92,6 +89,65 @@ impl TaskService {
             });
         }
         Ok(rows)
+    }
+    /// Every project with open tasks, with the number of rows its view
+    /// shows (stored spelling, sorted ignoring case).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub fn projects(&mut self) -> Result<Vec<(ProjectName, usize)>> {
+        let (tasks, today) = self.live_tasks()?;
+        let mut names: Vec<ProjectName> = Vec::new();
+        let mut seen = HashSet::new();
+        for project in tasks.iter().filter_map(|t| t.project.as_ref()) {
+            if seen.insert(project.id) {
+                names.push(project.name.clone());
+            }
+        }
+        names.sort_by_cached_key(|n| (n.as_str().to_ascii_lowercase(), n.as_str().to_string()));
+        Ok(self.counted(&tasks, today, names, View::Project))
+    }
+
+    /// Every tag with open tasks, with the number of rows its view shows,
+    /// sorted by name.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub fn tags(&mut self) -> Result<Vec<(TagName, usize)>> {
+        let (tasks, today) = self.live_tasks()?;
+        let names: BTreeSet<TagName> = tasks.iter().flat_map(|t| t.tags.iter().cloned()).collect();
+        Ok(self.counted(&tasks, today, names, View::Tag))
+    }
+
+    /// Every live task, and today's date.
+    fn live_tasks(&mut self) -> Result<(Vec<Task>, Date)> {
+        let today = self.clock.moment().today;
+        // The method path doesn't satisfy `read`'s higher-ranked closure bound.
+        #[allow(clippy::redundant_closure_for_method_calls)]
+        let tasks = self.store.read(|r| r.live_tasks())?;
+        Ok((tasks, today))
+    }
+
+    /// Each name with the number of rows its view shows, leaving out names
+    /// whose view is empty.
+    fn counted<N: Clone>(
+        &self,
+        tasks: &[Task],
+        today: Date,
+        names: impl IntoIterator<Item = N>,
+        view: impl Fn(N) -> View,
+    ) -> Vec<(N, usize)> {
+        let filter = Filter::default();
+        let show_done = self.settings.show_done_subtasks;
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let count = layout(tasks, &view(name.clone()), &filter, today, show_done).len();
+                (count > 0).then_some((name, count))
+            })
+            .collect()
     }
 }
 
@@ -531,5 +587,84 @@ mod tests {
         add(&mut s, "a");
         s.view(&View::All, "").unwrap();
         assert_eq!(s.undo().unwrap().as_deref(), Some("add 1"));
+    }
+
+    fn project_counts(s: &mut TaskService) -> Vec<(String, usize)> {
+        let list = s.projects().unwrap();
+        list.into_iter()
+            .map(|(n, c)| (n.as_str().to_string(), c))
+            .collect()
+    }
+
+    fn tag_counts(s: &mut TaskService) -> Vec<(String, usize)> {
+        let list = s.tags().unwrap();
+        list.into_iter()
+            .map(|(n, c)| (n.as_str().to_string(), c))
+            .collect()
+    }
+
+    fn named(list: &[(&str, usize)]) -> Vec<(String, usize)> {
+        list.iter().map(|&(n, c)| (n.to_string(), c)).collect()
+    }
+
+    #[test]
+    fn projects_with_counts() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a @Work");
+        add(&mut s, "b @work");
+        add(&mut s, "c @home");
+        assert_eq!(project_counts(&mut s), named(&[("home", 1), ("Work", 2)]));
+    }
+
+    #[test]
+    fn projects_sorted_ignoring_case() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a @beta");
+        add(&mut s, "b @Alpha");
+        assert_eq!(project_counts(&mut s), named(&[("Alpha", 1), ("beta", 1)]));
+    }
+
+    #[test]
+    fn tag_counts_are_rows() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "Parent");
+        add_under(&mut s, "b +a", 1).unwrap();
+        add_under(&mut s, "c +a", 1).unwrap();
+        assert_eq!(tag_counts(&mut s), named(&[("a", 1)]));
+        add(&mut s, "d +a");
+        assert_eq!(tag_counts(&mut s), named(&[("a", 2)]));
+    }
+
+    #[test]
+    fn counts_equal_the_views() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a @work +x");
+        add_under(&mut s, "b +y", 1).unwrap();
+        add(&mut s, "c @home +y +x");
+        add(&mut s, "d @home +z");
+        complete(&mut s, 4);
+        add(&mut s, "e +z");
+        let projects = s.projects().unwrap();
+        assert_eq!(projects.len(), 2);
+        for (name, count) in projects {
+            assert_eq!(s.view(&View::Project(name), "").unwrap().len(), count);
+        }
+        let tags = s.tags().unwrap();
+        assert_eq!(tags.len(), 3);
+        for (name, count) in tags {
+            assert_eq!(s.view(&View::Tag(name), "").unwrap().len(), count);
+        }
+    }
+
+    #[test]
+    fn names_without_open_rows_are_hidden() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a @old +x");
+        complete(&mut s, 1);
+        add(&mut s, "b @gone +y");
+        s.delete(&ids(&[2]), false).unwrap();
+        add(&mut s, "c @live");
+        assert_eq!(project_counts(&mut s), named(&[("live", 1)]));
+        assert_eq!(tag_counts(&mut s), named(&[]));
     }
 }
