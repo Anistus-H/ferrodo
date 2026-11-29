@@ -1,6 +1,8 @@
 //! The SQLite database: the only code in ferrodo that talks to SQLite.
 
 mod migrations;
+#[allow(dead_code)] // used by read/write (next task)
+mod rows;
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
