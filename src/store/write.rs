@@ -119,6 +119,7 @@ impl Writer<'_> {
     }
 
     /// Saves a changed project (including soft delete).
+    #[allow(dead_code)] // first used by complete/edit/delete (PRs 3.3-3.4)
     pub(crate) fn update_project(&mut self, p: &Project) -> Result<()> {
         let row = NamedRow {
             id: p.id.to_string(),
@@ -143,6 +144,7 @@ impl Writer<'_> {
     }
 
     /// Saves a changed tag (including soft delete).
+    #[allow(dead_code)] // first used by complete/edit/delete (PRs 3.3-3.4)
     pub(crate) fn update_tag(&mut self, t: &Tag) -> Result<()> {
         let row = NamedRow {
             id: t.id.to_string(),
@@ -174,6 +176,7 @@ impl Writer<'_> {
     /// Saves a changed task (including soft delete) and makes its links
     /// match `t.tags`: tags already linked keep their link, new names are
     /// linked to the live tag of that name, removed names are unlinked.
+    #[allow(dead_code)] // first used by complete/edit/delete (PRs 3.3-3.4)
     pub(crate) fn update_task(&mut self, t: &Task) -> Result<()> {
         let id = t.id.to_string();
         self.log(&TASKS, &id, None)?;
