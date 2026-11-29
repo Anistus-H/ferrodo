@@ -16,16 +16,25 @@ use crate::model::{
 use crate::parse::{TaskDraft, parse_quick_add};
 use crate::store::{Operation, Store, Writer};
 
+mod complete;
+
+pub use complete::{CompleteReport, ReopenReport};
+
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// How many operations `undo` can go back.
     pub undo_depth: usize,
+    /// Complete a parent when its last open subtask is completed.
+    pub auto_complete_parent: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { undo_depth: 100 }
+        Self {
+            undo_depth: 100,
+            auto_complete_parent: false,
+        }
     }
 }
 
@@ -233,40 +242,70 @@ fn new_task(
     }
 }
 
+/// Fixtures shared by the service's test modules.
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
     use crate::clock::FixedClock;
-    use crate::model::{Priority, ProjectName, Schedule, ShortId, TagName};
-    use crate::parse::parse_rule;
     use crate::store::Store;
-    use jiff::Timestamp;
     use jiff::civil::Date;
     use jiff::tz::TimeZone;
 
-    fn ts(s: &str) -> Timestamp {
+    pub(crate) fn ts(s: &str) -> Timestamp {
         s.parse().unwrap()
     }
 
-    fn d(s: &str) -> Date {
+    pub(crate) fn d(s: &str) -> Date {
         s.parse().unwrap()
     }
 
     /// Friday 2026-10-09, 10:00 UTC.
-    fn now() -> Timestamp {
+    pub(crate) fn now() -> Timestamp {
         ts("2026-10-09T10:00:00.123Z")
     }
 
-    fn service() -> (tempfile::TempDir, TaskService) {
+    pub(crate) fn service() -> (tempfile::TempDir, TaskService) {
+        service_with(Settings::default())
+    }
+
+    pub(crate) fn add(service: &mut TaskService, input: &str) -> Task {
+        service.add(input, AddOptions::default()).unwrap()
+    }
+
+    pub(crate) fn by_short_id(service: &mut TaskService, id: u64) -> Option<Task> {
+        let id = ShortId::new(id).unwrap();
+        service.store.read(|r| r.task_by_short_id(id)).unwrap()
+    }
+
+    pub(crate) fn add_under(service: &mut TaskService, input: &str, parent: u64) -> Result<Task> {
+        let options = AddOptions {
+            parent: Some(ShortId::new(parent).unwrap()),
+            ..AddOptions::default()
+        };
+        service.add(input, options)
+    }
+
+    /// Saves a changed task directly, as a later operation would.
+    pub(crate) fn save(service: &mut TaskService, task: &Task) {
+        let op = service.operation("test", service.clock.moment());
+        service.store.write(&op, |w| w.update_task(task)).unwrap();
+    }
+
+    /// A service with these settings (the default one is `service()`).
+    pub(crate) fn service_with(settings: Settings) -> (tempfile::TempDir, TaskService) {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(&tmp.path().join("ferrodo.db")).unwrap();
         let clock = Box::new(FixedClock::new(now(), TimeZone::UTC));
-        (tmp, TaskService::new(store, clock, Settings::default()))
+        (tmp, TaskService::new(store, clock, settings))
     }
+}
 
-    fn add(service: &mut TaskService, input: &str) -> Task {
-        service.add(input, AddOptions::default()).unwrap()
-    }
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::model::{Priority, ProjectName, Schedule, TagName};
+    use crate::parse::parse_rule;
 
     fn project_named(service: &mut TaskService, name: &str) -> Option<crate::model::Project> {
         let name = ProjectName::new(name).unwrap();
@@ -276,11 +315,6 @@ mod tests {
     fn tag_named(service: &mut TaskService, name: &str) -> Option<crate::model::Tag> {
         let name = TagName::new(name).unwrap();
         service.store.read(|r| r.tag_by_name(&name)).unwrap()
-    }
-
-    fn by_short_id(service: &mut TaskService, id: u64) -> Option<Task> {
-        let id = ShortId::new(id).unwrap();
-        service.store.read(|r| r.task_by_short_id(id)).unwrap()
     }
 
     #[test]
@@ -406,20 +440,6 @@ mod tests {
     }
 
     // ---- subtasks --------------------------------------------------------
-
-    fn add_under(service: &mut TaskService, input: &str, parent: u64) -> Result<Task> {
-        let options = AddOptions {
-            parent: Some(ShortId::new(parent).unwrap()),
-            ..AddOptions::default()
-        };
-        service.add(input, options)
-    }
-
-    /// Saves a changed task directly, as a later operation would.
-    fn save(service: &mut TaskService, task: &Task) {
-        let op = service.operation("test", service.clock.moment());
-        service.store.write(&op, |w| w.update_task(task)).unwrap();
-    }
 
     fn assert_not_allowed(result: Result<Task>, reason: &str, hint: &str) {
         match result {
