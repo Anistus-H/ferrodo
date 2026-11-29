@@ -9,7 +9,7 @@ use jiff::civil::Date;
 use crate::model::{Priority, ProjectRef, Recurrence, ShortId, Status, TagName, TaskId};
 
 /// The longest allowed title, in characters.
-const MAX_TITLE_CHARS: usize = 500;
+pub(crate) const MAX_TITLE_CHARS: usize = 500;
 
 /// A task title: one line of 1 to 500 characters, words separated by single
 /// spaces, with no surrounding whitespace.
@@ -55,7 +55,7 @@ impl fmt::Display for Title {
 
 /// Characters a title may not contain: they break a title onto several
 /// lines, reorder the text around them, or are invisible.
-fn is_forbidden_in_title(c: char) -> bool {
+pub(crate) fn is_forbidden_in_title(c: char) -> bool {
     c.is_control()
         || matches!(
             c,

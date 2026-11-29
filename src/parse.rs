@@ -7,9 +7,16 @@
 //! error with the right hint.
 
 mod date;
+mod edit;
+mod format;
+mod quick_add;
 mod recur;
+mod token;
 
 pub use date::parse_date;
+pub use edit::{Change, EditChanges, parse_edit};
+pub use format::{format_draft, format_task};
+pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
 
 use jiff::civil::Weekday;
