@@ -101,10 +101,11 @@ impl Reader<'_> {
             .map_err(read_error)
     }
 
-    /// The tasks matching `filter` (a `WHERE` clause on `t`), oldest first,
+    /// The tasks matching `filter` (a `WHERE` clause on `t`), oldest first
+    /// (ties, such as tasks added in the same millisecond, by short ID),
     /// with their tags. Tags are loaded with one query for all of them.
     fn tasks(&self, filter: &str, params: &[&dyn ToSql]) -> Result<Vec<Task>> {
-        let sql = format!("{TASK_SELECT} {filter} ORDER BY t.created_at, t.id");
+        let sql = format!("{TASK_SELECT} {filter} ORDER BY t.created_at, t.short_id");
         let mut stmt = self.conn.prepare(&sql).map_err(read_error)?;
         let raws = stmt
             .query_map(params, RawTask::from_row)

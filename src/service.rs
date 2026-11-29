@@ -18,7 +18,7 @@ use crate::store::{Operation, Store, Writer};
 
 mod complete;
 
-pub use complete::CompleteReport;
+pub use complete::{CompleteReport, ReopenReport};
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]

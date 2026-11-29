@@ -102,6 +102,65 @@ impl TaskService {
     }
 }
 
+/// What [`TaskService::reopen`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReopenReport {
+    /// The requested tasks that are open again, in the order asked for.
+    pub reopened: Vec<ShortId>,
+    /// Done parents reopened because a subtask was: `(parent, subtask)`,
+    /// for the message `reopened 4 (parent of 7)`.
+    pub parents_reopened: Vec<(ShortId, ShortId)>,
+    /// Requested tasks that were already open; left as they are.
+    pub already_open: Vec<ShortId>,
+}
+
+impl TaskService {
+    /// Reopens done tasks, all in one undoable step. Reopening a subtask
+    /// whose parent is done reopens the parent too, because a done parent
+    /// never has open subtasks (I4). A reopened parent's subtasks stay as
+    /// they are.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TaskNotFound`] for an ID with no live task, and database
+    /// errors. Nothing changes when it fails.
+    pub fn reopen(&mut self, ids: &[ShortId]) -> Result<ReopenReport> {
+        let moment = self.clock.moment();
+        let op = self.operation("reopen", moment);
+        self.store.write(&op, |w| {
+            let mut report = ReopenReport::default();
+            let (done, open): (Vec<Task>, Vec<Task>) = load(w, ids)?
+                .into_iter()
+                .partition(|task| task.status.is_done());
+            report.already_open = open.iter().map(|task| task.short_id).collect();
+
+            let requested: HashSet<TaskId> = done.iter().map(|task| task.id).collect();
+            let mut parents_done = HashSet::new();
+            for task in done {
+                report.reopened.push(task.short_id);
+                let (child, parent) = (task.short_id, task.parent);
+                mark_open(w, task, moment.now)?;
+                let Some(parent) = parent.filter(|id| !requested.contains(id)) else {
+                    continue;
+                };
+                if parents_done.contains(&parent) {
+                    continue;
+                }
+                let parent = w.reader().task(parent)?;
+                if let Some(parent) = parent.filter(|p| p.status.is_done()) {
+                    parents_done.insert(parent.id);
+                    report.parents_reopened.push((parent.short_id, child));
+                    mark_open(w, parent, moment.now)?;
+                }
+            }
+            if !report.reopened.is_empty() {
+                w.set_description(format!("reopen {}", joined(&report.reopened)));
+            }
+            Ok(report)
+        })
+    }
+}
+
 /// The live tasks for `ids`, in order, each ID once.
 fn load(w: &Writer<'_>, ids: &[ShortId]) -> Result<Vec<Task>> {
     let mut seen = HashSet::new();
@@ -131,6 +190,12 @@ fn completable_parent(w: &Writer<'_>, id: TaskId) -> Result<Option<Task>> {
 
 fn mark_done(w: &mut Writer<'_>, mut task: Task, now: Timestamp) -> Result<()> {
     task.status = Status::Done { completed_at: now };
+    task.updated_at = now;
+    w.update_task(&task)
+}
+
+fn mark_open(w: &mut Writer<'_>, mut task: Task, now: Timestamp) -> Result<()> {
+    task.status = Status::Open;
     task.updated_at = now;
     w.update_task(&task)
 }
@@ -348,5 +413,94 @@ mod tests {
         service.complete(&ids(&[1]), false).unwrap();
         assert!(is_done(&mut service, 1));
         assert_eq!(by_short_id(&mut service, 2), None);
+    }
+
+    // ---- reopen ----------------------------------------------------------
+
+    fn pairs(list: &[(u64, u64)]) -> Vec<(ShortId, ShortId)> {
+        list.iter()
+            .map(|&(a, b)| (ShortId::new(a).unwrap(), ShortId::new(b).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn reopens_tasks() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a");
+        service.complete(&ids(&[1]), false).unwrap();
+        let report = service.reopen(&ids(&[1])).unwrap();
+        assert_eq!(report.reopened, ids(&[1]));
+        let task = by_short_id(&mut service, 1).unwrap();
+        assert_eq!((task.status, task.updated_at), (Status::Open, now()));
+    }
+
+    #[test]
+    fn open_tasks_are_reported_not_changed() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a");
+        let report = service.reopen(&ids(&[1])).unwrap();
+        assert_eq!(report.reopened, ids(&[]));
+        assert_eq!(report.already_open, ids(&[1]));
+        assert_eq!(service.undo().unwrap().as_deref(), Some("add 1"));
+    }
+
+    #[test]
+    fn reopen_of_an_unknown_id_fails() {
+        let (_tmp, mut service) = service();
+        let err = service.reopen(&ids(&[99])).unwrap_err();
+        assert!(matches!(err, Error::TaskNotFound { id: 99 }), "{err:?}");
+    }
+
+    #[test]
+    fn reopening_a_subtask_reopens_its_done_parent() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        let report = service.reopen(&ids(&[2])).unwrap();
+        assert_eq!(report.reopened, ids(&[2]));
+        assert_eq!(report.parents_reopened, pairs(&[(1, 2)]));
+        assert!(!is_done(&mut service, 1));
+        assert!(is_done(&mut service, 3));
+    }
+
+    #[test]
+    fn a_parent_is_reopened_once() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        let report = service.reopen(&ids(&[2, 3])).unwrap();
+        assert_eq!(report.parents_reopened, pairs(&[(1, 2)]));
+    }
+
+    #[test]
+    fn reopening_a_parent_leaves_its_subtasks() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        service.reopen(&ids(&[1])).unwrap();
+        assert!(is_done(&mut service, 2) && is_done(&mut service, 3));
+    }
+
+    #[test]
+    fn a_listed_parent_is_not_reported_twice() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        for order in [[1, 2], [2, 1]] {
+            service.complete(&ids(&[1]), true).unwrap();
+            let report = service.reopen(&ids(&order)).unwrap();
+            assert_eq!(report.reopened, ids(&order));
+            assert_eq!(report.parents_reopened, pairs(&[]));
+        }
+    }
+
+    #[test]
+    fn undo_of_reopen_puts_both_back() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        service.reopen(&ids(&[2])).unwrap();
+        assert_eq!(service.undo().unwrap().as_deref(), Some("reopen 2"));
+        assert!(is_done(&mut service, 1) && is_done(&mut service, 2));
     }
 }

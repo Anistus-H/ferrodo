@@ -717,3 +717,28 @@ fn live_tasks_timing() {
     let live = store.read(|r| r.live_tasks()).unwrap();
     eprintln!("live_tasks: {} tasks in {:?}", live.len(), start.elapsed());
 }
+
+#[test]
+fn tasks_created_in_the_same_millisecond_keep_their_short_id_order() {
+    let (_tmp, mut store) = store();
+    let parent = task(1, "Parent");
+    // Same created_at; the ULIDs' random parts are chosen to sort the
+    // other way round.
+    let mut first = task(2, "first");
+    first.id = TaskId::from_parts(now(), u128::MAX);
+    first.parent = Some(parent.id);
+    let mut second = task(3, "second");
+    second.id = TaskId::from_parts(now(), 0);
+    second.parent = Some(parent.id);
+    store
+        .write(&op("x"), |w| {
+            for t in [&parent, &first, &second] {
+                w.insert_task(t)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let subtasks = store.read(|r| r.subtasks(parent.id)).unwrap();
+    let short_ids: Vec<u64> = subtasks.iter().map(|t| t.short_id.get()).collect();
+    assert_eq!(short_ids, [2, 3]);
+}
