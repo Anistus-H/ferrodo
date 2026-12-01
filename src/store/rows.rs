@@ -43,11 +43,7 @@ fn stored_timestamp(text: &str) -> Option<Timestamp> {
     if !shape_ok {
         return None;
     }
-    let number = |from: usize, to: usize| {
-        b[from..to].iter().try_fold(0_i32, |n, &c| {
-            c.is_ascii_digit().then(|| n * 10 + i32::from(c - b'0'))
-        })
-    };
+    let number = |from: usize, to: usize| digits(&b[from..to]);
     let small = |from, to| number(from, to).and_then(|n| i8::try_from(n).ok());
     let datetime = jiff::civil::DateTime::new(
         i16::try_from(number(0, 4)?).ok()?,
@@ -60,6 +56,31 @@ fn stored_timestamp(text: &str) -> Option<Timestamp> {
     )
     .ok()?;
     jiff::tz::TimeZone::UTC.to_timestamp(datetime).ok()
+}
+
+/// Reads a date in exactly the form [`date_text`] writes (`YYYY-MM-DD`),
+/// checking the fixed shape instead of parsing and formatting it again.
+fn stored_date(text: &str) -> Option<Date> {
+    let b = text.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let year = digits(&b[0..4])?;
+    let month = digits(&b[5..7])?;
+    let day = digits(&b[8..10])?;
+    Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+    )
+    .ok()
+}
+
+/// The number written by ASCII digits only.
+fn digits(bytes: &[u8]) -> Option<i32> {
+    bytes.iter().try_fold(0_i32, |n, &c| {
+        c.is_ascii_digit().then(|| n * 10 + i32::from(c - b'0'))
+    })
 }
 
 /// A date as stored.
@@ -92,10 +113,7 @@ impl Field<'_> {
 
     /// Reads a `YYYY-MM-DD` date; only the exact stored form is accepted.
     pub fn date(self, column: &'static str, text: &str) -> Result<Date> {
-        text.parse::<Date>()
-            .ok()
-            .filter(|d| date_text(*d) == text)
-            .ok_or_else(|| self.bad(column))
+        stored_date(text).ok_or_else(|| self.bad(column))
     }
 
     /// Reads a stored priority level: 0 is none, 1–3 are low to high.
@@ -285,7 +303,20 @@ mod tests {
         for text in ["2026-10-20", "0005-03-01", "9999-12-31"] {
             assert_eq!(date_text(field().date("due_date", text).unwrap()), text);
         }
-        for text in ["2026-2-3", "tomorrow", "20261020", "2026-02-30", ""] {
+        for text in [
+            "2026-2-3",
+            "tomorrow",
+            "20261020",
+            "2026-02-30",
+            "",
+            "2026-10-2a",
+            "+2026-10-20",
+            "2026/10/20",
+            "2026-13-01",
+            "2026-10-00",
+            " 2026-10-20",
+            "2026-10-20T00:00",
+        ] {
             assert_eq!(
                 bad_column(field().date("due_date", text)),
                 "due_date",

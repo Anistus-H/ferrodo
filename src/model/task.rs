@@ -31,8 +31,27 @@ impl Title {
     /// zero-width joiner in emoji, are kept.
     #[must_use]
     pub fn new(text: &str) -> Option<Self> {
-        if text.chars().any(is_forbidden_in_title) {
-            return None;
+        // Fast path for text already in normal form (every stored title):
+        // check it in one pass and keep it as it is.
+        let mut normal = true;
+        let mut after_space = true; // a leading space is not normal
+        let mut visible = false;
+        let mut chars = 0;
+        for c in text.chars() {
+            if is_forbidden_in_title(c) {
+                return None;
+            }
+            chars += 1;
+            if c.is_whitespace() {
+                normal &= c == ' ' && !after_space;
+                after_space = true;
+            } else {
+                after_space = false;
+                visible |= is_visible(c);
+            }
+        }
+        if normal && !(after_space && chars > 0) {
+            return (visible && chars <= MAX_TITLE_CHARS).then(|| Self(text.to_string()));
         }
         let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let valid =
@@ -290,6 +309,52 @@ mod tests {
             "Café au lait",
         ] {
             assert_eq!(Title::new(text).unwrap().as_str(), text, "{text:?}");
+        }
+    }
+
+    /// The general rule, without the fast path for normal text.
+    fn collapsed(text: &str) -> Option<String> {
+        if text.chars().any(is_forbidden_in_title) {
+            return None;
+        }
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let valid =
+            collapsed.chars().any(is_visible) && collapsed.chars().count() <= MAX_TITLE_CHARS;
+        valid.then_some(collapsed)
+    }
+
+    #[test]
+    fn title_fast_path_agrees_with_the_general_rule() {
+        let long = "x".repeat(MAX_TITLE_CHARS);
+        let too_long = "x".repeat(MAX_TITLE_CHARS + 1);
+        let long_spaced = format!("{long} ");
+        for text in [
+            "",
+            " ",
+            "a",
+            " a",
+            "a ",
+            "a b",
+            "a  b",
+            "a\u{a0}b",
+            "a \u{a0}b",
+            "\u{200D}",
+            "a\u{200D}b",
+            "\u{FE0F} ",
+            "x \u{200D}",
+            "a\tb",
+            "a\u{2028}",
+            &long,
+            &too_long,
+            &long_spaced,
+            "Fix login bug",
+            "ÄÖ ü",
+        ] {
+            assert_eq!(
+                Title::new(text).map(|t| t.as_str().to_string()),
+                collapsed(text),
+                "{text:?}"
+            );
         }
     }
 
