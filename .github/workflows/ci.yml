@@ -47,6 +47,10 @@ jobs:
   perf:
     name: view speed (release)
     runs-on: ubuntu-latest
+    # Reports without blocking for now: the shared runners' speed is not
+    # known yet and the margin is a few ms. Make it strict once a few runs
+    # show real numbers (see the job log for each view's time).
+    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
