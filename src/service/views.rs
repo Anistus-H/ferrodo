@@ -5,14 +5,14 @@
 //! since their text matching folds Unicode case, which SQLite can't.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
 
 use super::TaskService;
 use crate::error::Result;
-use crate::model::{Priority, ProjectName, TagName, Task, TaskId};
+use crate::model::{Priority, ProjectId, ProjectName, TagName, Task, TaskId};
 use crate::parse::{Filter, StatusMatch, parse_filter};
 
 /// A smart view (spec §8.1).
@@ -90,6 +90,7 @@ impl TaskService {
         }
         Ok(rows)
     }
+
     /// Every project with open tasks, with the number of rows its view
     /// shows (stored spelling, sorted ignoring case).
     ///
@@ -97,16 +98,30 @@ impl TaskService {
     ///
     /// Database errors.
     pub fn projects(&mut self) -> Result<Vec<(ProjectName, usize)>> {
-        let (tasks, today) = self.live_tasks()?;
-        let mut names: Vec<ProjectName> = Vec::new();
-        let mut seen = HashSet::new();
-        for project in tasks.iter().filter_map(|t| t.project.as_ref()) {
-            if seen.insert(project.id) {
-                names.push(project.name.clone());
-            }
+        let (tasks, _) = self.live_tasks()?;
+        let by_id = row_counts(&tasks, |task, found| {
+            found.extend(task.project.as_ref().map(|p| p.id));
+        });
+        let names: HashMap<ProjectId, &ProjectName> = tasks
+            .iter()
+            .filter_map(|t| t.project.as_ref())
+            .map(|p| (p.id, &p.name))
+            .collect();
+        // Names are unique ignoring case, as the Project view matches them;
+        // merge any rows that still differ only in case.
+        let mut merged: BTreeMap<String, (&ProjectName, usize)> = BTreeMap::new();
+        for (id, count) in by_id {
+            let name = names[&id];
+            let entry = merged
+                .entry(name.as_str().to_ascii_lowercase())
+                .or_insert((name, 0));
+            entry.0 = entry.0.min(name);
+            entry.1 += count;
         }
-        names.sort_by_cached_key(|n| (n.as_str().to_ascii_lowercase(), n.as_str().to_string()));
-        Ok(self.counted(&tasks, today, names, View::Project))
+        Ok(merged
+            .into_values()
+            .map(|(name, count)| (name.clone(), count))
+            .collect())
     }
 
     /// Every tag with open tasks, with the number of rows its view shows,
@@ -116,9 +131,12 @@ impl TaskService {
     ///
     /// Database errors.
     pub fn tags(&mut self) -> Result<Vec<(TagName, usize)>> {
-        let (tasks, today) = self.live_tasks()?;
-        let names: BTreeSet<TagName> = tasks.iter().flat_map(|t| t.tags.iter().cloned()).collect();
-        Ok(self.counted(&tasks, today, names, View::Tag))
+        let (tasks, _) = self.live_tasks()?;
+        let counts = row_counts(&tasks, |task, found| found.extend(task.tags.iter()));
+        Ok(counts
+            .into_iter()
+            .map(|(name, count)| (name.clone(), count))
+            .collect())
     }
 
     /// Every live task, and today's date.
@@ -128,26 +146,6 @@ impl TaskService {
         #[allow(clippy::redundant_closure_for_method_calls)]
         let tasks = self.store.read(|r| r.live_tasks())?;
         Ok((tasks, today))
-    }
-
-    /// Each name with the number of rows its view shows, leaving out names
-    /// whose view is empty.
-    fn counted<N: Clone>(
-        &self,
-        tasks: &[Task],
-        today: Date,
-        names: impl IntoIterator<Item = N>,
-        view: impl Fn(N) -> View,
-    ) -> Vec<(N, usize)> {
-        let filter = Filter::default();
-        let show_done = self.settings.show_done_subtasks;
-        names
-            .into_iter()
-            .filter_map(|name| {
-                let count = layout(tasks, &view(name.clone()), &filter, today, show_done).len();
-                (count > 0).then_some((name, count))
-            })
-            .collect()
     }
 }
 
@@ -221,6 +219,53 @@ pub(super) struct Layout {
     pub subtasks: Vec<usize>,
 }
 
+/// The top-level tasks (indices into `tasks`) and the subtasks under each.
+///
+/// A task is a subtask only under a live, top-level parent other than
+/// itself. Anything else — a subtask whose parent is not live, or deeper
+/// nesting from a hand-edited database (I1) — is a top-level task, so it is
+/// shown rather than dropped.
+fn families(tasks: &[Task]) -> (Vec<usize>, HashMap<usize, Vec<usize>>) {
+    let index: HashMap<TaskId, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let parent_of = |i: usize| tasks[i].parent.and_then(|p| index.get(&p).copied());
+    let mut top = Vec::new();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..tasks.len() {
+        match parent_of(i) {
+            Some(p) if p != i && parent_of(p).is_none() => children.entry(p).or_default().push(i),
+            _ => top.push(i),
+        }
+    }
+    (top, children)
+}
+
+/// How many rows a Project or Tag view (no filter) shows for each name, in
+/// one pass: a top-level task is a row under a name when it, or one of its
+/// subtasks, is open and has that name. `names` adds a task's names to the
+/// list it is given.
+fn row_counts<'t, K: Ord>(
+    tasks: &'t [Task],
+    mut names: impl FnMut(&'t Task, &mut Vec<K>),
+) -> BTreeMap<K, usize> {
+    let (top, mut children) = families(tasks);
+    let mut counts = BTreeMap::new();
+    let mut found = Vec::new();
+    for i in top {
+        let family = std::iter::once(i).chain(children.remove(&i).unwrap_or_default());
+        for k in family {
+            if !tasks[k].status.is_done() {
+                names(&tasks[k], &mut found);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        for name in found.drain(..) {
+            *counts.entry(name).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
 /// Lays out the rows of `view` over `tasks` (the live tasks), sorted.
 pub(super) fn layout(
     tasks: &[Task],
@@ -234,17 +279,7 @@ pub(super) fn layout(
         .iter()
         .map(|t| view.holds(t, today) && filter.matches(t, status))
         .collect();
-    let index: HashMap<TaskId, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
-
-    // A subtask whose parent is not live is laid out as a top-level task.
-    let mut top = Vec::new();
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, task) in tasks.iter().enumerate() {
-        match task.parent.and_then(|p| index.get(&p)) {
-            Some(&parent) => children.entry(parent).or_default().push(i),
-            None => top.push(i),
-        }
-    }
+    let (top, mut children) = families(tasks);
 
     let mut rows: Vec<(Key, Layout)> = Vec::new();
     for i in top {
@@ -582,6 +617,29 @@ mod tests {
     }
 
     #[test]
+    fn deeper_nesting_is_shown_not_dropped() {
+        // Only a hand-edited database can nest two levels or make a task
+        // its own parent (I1); such tasks are shown as plain rows.
+        let (_tmp, mut s) = service();
+        add(&mut s, "Parent");
+        add_under(&mut s, "b", 1).unwrap();
+        add(&mut s, "c");
+        add(&mut s, "d");
+        let sub = by_short_id(&mut s, 2).unwrap();
+        let mut grandchild = by_short_id(&mut s, 3).unwrap();
+        grandchild.parent = Some(sub.id);
+        save(&mut s, &grandchild);
+        let mut own = by_short_id(&mut s, 4).unwrap();
+        own.parent = Some(own.id);
+        save(&mut s, &own);
+        assert_eq!(
+            rows(&mut s, &View::All, ""),
+            vec![(1, false, vec![2]), (3, false, vec![]), (4, false, vec![])]
+        );
+        assert_eq!(s.view(&View::All, "").unwrap().len(), 3);
+    }
+
+    #[test]
     fn views_write_nothing() {
         let (_tmp, mut s) = service();
         add(&mut s, "a");
@@ -749,6 +807,9 @@ mod tests {
         )
     }
 
+    /// Runs a count (`projects()`, `tags()`) for the timing test.
+    type Count = fn(&mut TaskService) -> usize;
+
     #[test]
     #[cfg_attr(
         debug_assertions,
@@ -779,6 +840,26 @@ mod tests {
             (View::All, "task 1"),
         ];
         let mut slow = Vec::new();
+        // `fdo projects` / `fdo tags` (and the TUI sidebar) count every name.
+        let counts: [(&str, Count); 2] = [
+            ("projects()", |s| s.projects().unwrap().len()),
+            ("tags()", |s| s.tags().unwrap().len()),
+        ];
+        for (what, run) in counts {
+            let names = run(&mut s); // warm-up
+            let best = (0..5)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    run(&mut s);
+                    start.elapsed()
+                })
+                .min()
+                .unwrap();
+            eprintln!("{what}: {names} names, best of 5 {best:?}");
+            if best >= std::time::Duration::from_millis(50) {
+                slow.push(format!("{what}: {best:?}"));
+            }
+        }
         for (view, filter) in &cases {
             let rows = s.view(view, filter).unwrap().len(); // warm-up
             let best = (0..5)
