@@ -667,4 +667,133 @@ mod tests {
         assert_eq!(project_counts(&mut s), named(&[("live", 1)]));
         assert_eq!(tag_counts(&mut s), named(&[]));
     }
+
+    /// Seeds the spec's 10,000 live tasks (§15.4) plus 500 deleted ones:
+    /// 10 projects, 20 tags, every priority, due dates around today, done
+    /// tasks and subtasks.
+    fn seed_10k(s: &mut TaskService) -> (ProjectName, TagName) {
+        use crate::model::{Priority, Schedule, TaskId, Title};
+        use crate::service::{ensure_tag, project_ref};
+        use jiff::{SignedDuration, ToSpan};
+
+        let today = d("2026-10-09");
+        let op = s.operation("seed", s.clock.moment());
+        s.store
+            .write(&op, |w| {
+                let mut projects = Vec::new();
+                for p in 0..10 {
+                    let name = ProjectName::new(&format!("project{p}")).unwrap();
+                    projects.push(project_ref(w, &name, now())?);
+                }
+                let tags: Vec<TagName> = (0..20)
+                    .map(|t| TagName::new(&format!("tag{t}")).unwrap())
+                    .collect();
+                for name in &tags {
+                    ensure_tag(w, name, now())?;
+                }
+                let mut tops: Vec<Task> = Vec::new();
+                for i in 0..10_500_u64 {
+                    let created = now()
+                        .checked_sub(SignedDuration::from_secs(20_000 - i.cast_signed()))
+                        .unwrap();
+                    let due = (i % 5 != 0).then(|| {
+                        let offset = (i * 37 % 91).cast_signed() - 30;
+                        today.checked_add(offset.days()).unwrap()
+                    });
+                    let mut task = Task {
+                        id: TaskId::from_parts(created, u128::from(i)),
+                        short_id: w.next_short_id()?,
+                        title: Title::new(&format!("task {i}")).unwrap(),
+                        notes: (i % 10 == 0).then(|| format!("notes for task {i}")),
+                        status: Status::Open,
+                        priority: [
+                            None,
+                            Some(Priority::Low),
+                            Some(Priority::Med),
+                            Some(Priority::High),
+                        ][usize::try_from(i / 3 % 4).unwrap()],
+                        schedule: due.map_or(Schedule::Unscheduled, Schedule::Due),
+                        project: (i % 3 != 0)
+                            .then(|| projects[usize::try_from(i / 7 % 10).unwrap()].clone()),
+                        tags: (0..i % 4)
+                            .map(|k| tags[usize::try_from((i * 7 + k * 3) % 20).unwrap()].clone())
+                            .collect(),
+                        parent: None,
+                        created_at: created,
+                        updated_at: created,
+                        deleted_at: (i >= 10_000).then_some(created),
+                    };
+                    let parent = (i % 5 == 1 && i < 10_000 && !tops.is_empty())
+                        .then(|| &tops[usize::try_from(i * 13).unwrap() % tops.len()]);
+                    let done = i % 4 == 0 || parent.is_some_and(|p| p.status.is_done());
+                    if done {
+                        task.status = Status::Done {
+                            completed_at: created,
+                        };
+                    }
+                    if let Some(parent) = parent {
+                        task.parent = Some(parent.id);
+                        task.project.clone_from(&parent.project);
+                    }
+                    w.insert_task(&task)?;
+                    if task.parent.is_none() && task.deleted_at.is_none() {
+                        tops.push(task);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        (
+            ProjectName::new("project1").unwrap(),
+            TagName::new("tag1").unwrap(),
+        )
+    }
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "timing: cargo test --release --lib views_are_fast_enough -- --nocapture"
+    )]
+    fn views_are_fast_enough() {
+        let (_tmp, mut s) = service();
+        let (project, tag) = seed_10k(&mut s);
+        let load = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                #[allow(clippy::redundant_closure_for_method_calls)]
+                let tasks = s.store.read(|r| r.live_tasks()).unwrap();
+                assert_eq!(tasks.len(), 10_000);
+                start.elapsed()
+            })
+            .min()
+            .unwrap();
+        eprintln!("loading 10,000 live tasks: best of 5 {load:?}");
+        let cases = [
+            (View::Today, ""),
+            (View::Upcoming, ""),
+            (View::Inbox, ""),
+            (View::All, ""),
+            (View::Done, ""),
+            (View::Project(project), ""),
+            (View::Tag(tag), ""),
+            (View::All, "task 1"),
+        ];
+        let mut slow = Vec::new();
+        for (view, filter) in &cases {
+            let rows = s.view(view, filter).unwrap().len(); // warm-up
+            let best = (0..5)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    s.view(view, filter).unwrap();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap();
+            eprintln!("{view:?} {filter:?}: {rows} rows, best of 5 {best:?}");
+            if best >= std::time::Duration::from_millis(50) {
+                slow.push(format!("{view:?} {filter:?}: {best:?}"));
+            }
+        }
+        assert!(slow.is_empty(), "over 50 ms: {slow:?}");
+    }
 }

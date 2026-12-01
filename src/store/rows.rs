@@ -24,6 +24,44 @@ pub(super) fn timestamp_text(t: Timestamp) -> String {
     t.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
+/// Reads a timestamp in exactly the form [`timestamp_text`] writes
+/// (`YYYY-MM-DDTHH:MM:SS.sssZ`, UTC), so anything else is refused.
+///
+/// Checking the fixed shape and building the value from its numbers is much
+/// cheaper than parsing and formatting it again, which matters when loading
+/// thousands of tasks.
+fn stored_timestamp(text: &str) -> Option<Timestamp> {
+    let b = text.as_bytes();
+    let shape_ok = b.len() == 24
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b'T'
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[19] == b'.'
+        && b[23] == b'Z';
+    if !shape_ok {
+        return None;
+    }
+    let number = |from: usize, to: usize| {
+        b[from..to].iter().try_fold(0_i32, |n, &c| {
+            c.is_ascii_digit().then(|| n * 10 + i32::from(c - b'0'))
+        })
+    };
+    let small = |from, to| number(from, to).and_then(|n| i8::try_from(n).ok());
+    let datetime = jiff::civil::DateTime::new(
+        i16::try_from(number(0, 4)?).ok()?,
+        small(5, 7)?,
+        small(8, 10)?,
+        small(11, 13)?,
+        small(14, 16)?,
+        small(17, 19)?,
+        number(20, 23)? * 1_000_000,
+    )
+    .ok()?;
+    jiff::tz::TimeZone::UTC.to_timestamp(datetime).ok()
+}
+
 /// A date as stored.
 pub(super) fn date_text(d: Date) -> String {
     d.to_string()
@@ -49,10 +87,7 @@ impl Field<'_> {
 
     /// Reads a timestamp; only the exact stored form is accepted.
     pub fn timestamp(self, column: &'static str, text: &str) -> Result<Timestamp> {
-        text.parse::<Timestamp>()
-            .ok()
-            .filter(|t| timestamp_text(*t) == text)
-            .ok_or_else(|| self.bad(column))
+        stored_timestamp(text).ok_or_else(|| self.bad(column))
     }
 
     /// Reads a `YYYY-MM-DD` date; only the exact stored form is accepted.
@@ -206,6 +241,43 @@ mod tests {
             bad_column(field().timestamp("created_at", "")),
             "created_at"
         );
+        // Only the exact stored form is accepted.
+        for text in [
+            "2026-10-06T09:15:02Z",
+            "2026-10-06T09:15:02.1234Z",
+            "2026-10-06T09:15:02.12Z",
+            "2026-10-06 09:15:02.123Z",
+            "2026-10-06t09:15:02.123z",
+            "2026-10-06T09:15:02.123+00:00",
+            "+2026-10-06T09:15:02.123Z",
+            "2026-13-01T00:00:00.000Z",
+            "2026-02-30T00:00:00.000Z",
+            "2026-10-06T24:00:00.000Z",
+            "2026-10-06T23:59:60.000Z",
+            "2026-1a-06T09:15:02.123Z",
+            "9999-12-31T23:59:59.999Z",
+        ] {
+            assert_eq!(
+                bad_column(field().timestamp("created_at", text)),
+                "created_at",
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_written_timestamp_reads_back() {
+        // From year 5 to 9999 in uneven steps, with varied milliseconds.
+        let mut t = ts("0005-03-01T00:00:00.000Z");
+        let end = ts("9999-12-30T21:59:59.999Z");
+        let step = jiff::SignedDuration::new(86_400 * 997 + 3_671, 123_000_000);
+        while t < end {
+            let text = timestamp_text(t);
+            assert_eq!(stored_timestamp(&text), Some(t), "{text}");
+            let Ok(next) = t.checked_add(step) else { break };
+            t = next;
+        }
+        assert_eq!(stored_timestamp(&timestamp_text(end)), Some(end));
     }
 
     #[test]

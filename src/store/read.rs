@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use super::rows::Field;
@@ -57,9 +57,10 @@ impl Reader<'_> {
         )
     }
 
-    /// Every live task, oldest first.
+    /// Every live task, in no particular order (the views sort in memory,
+    /// and sorting here costs time).
     pub(crate) fn live_tasks(&self) -> Result<Vec<Task>> {
-        self.tasks("WHERE t.deleted_at IS NULL", &[])
+        self.load("WHERE t.deleted_at IS NULL", "", &[], Links::All)
     }
 
     /// The live project with this name, compared without regard to case.
@@ -102,9 +103,26 @@ impl Reader<'_> {
 
     /// The tasks matching `filter` (a `WHERE` clause on `t`), oldest first
     /// (ties, such as tasks added in the same millisecond, by short ID),
-    /// with their tags. Tags are loaded with one query for all of them.
+    /// with their tags.
     fn tasks(&self, filter: &str, params: &[&dyn ToSql]) -> Result<Vec<Task>> {
-        let sql = format!("{TASK_SELECT} {filter} ORDER BY t.created_at, t.short_id");
+        self.load(
+            filter,
+            "ORDER BY t.created_at, t.short_id",
+            params,
+            Links::Matching,
+        )
+    }
+
+    /// Loads tasks and their tags: one query for the tasks, one for the tag
+    /// links, and one per distinct tag for its name.
+    fn load(
+        &self,
+        filter: &str,
+        order: &str,
+        params: &[&dyn ToSql],
+        links: Links,
+    ) -> Result<Vec<Task>> {
+        let sql = format!("{TASK_SELECT} {filter} {order}");
         let mut stmt = self.conn.prepare(&sql).map_err(read_error)?;
         let raws = stmt
             .query_map(params, RawTask::from_row)
@@ -114,48 +132,111 @@ impl Reader<'_> {
         if raws.is_empty() {
             return Ok(Vec::new());
         }
-        let mut tags = self.tags_of(filter, params)?;
+        let mut links = self.links(filter, params, links)?;
+        let mut names = HashMap::new();
         raws.into_iter()
             .map(|raw| {
-                let links = tags.remove(&raw.id).unwrap_or_default();
-                raw.into_task(links)
+                let mut tags = BTreeSet::new();
+                for tag in links.remove(&raw.id).unwrap_or_default() {
+                    if let Some(name) = self.tag_name(&mut names, &tag)? {
+                        tags.insert(name);
+                    }
+                }
+                raw.into_task(tags)
             })
             .collect()
     }
 
-    /// The tag names linked to every task matching `filter`, by task ID.
-    fn tags_of(
+    /// The tag IDs linked to each task, by task ID: for the tasks matching
+    /// `filter`, or for every task (cheaper than matching when most tasks
+    /// are loaded; the extra links are never used).
+    fn links(
         &self,
         filter: &str,
         params: &[&dyn ToSql],
-    ) -> Result<HashMap<String, BTreeSet<TagName>>> {
-        let sql = format!(
-            "SELECT tt.task_id, g.id, g.name FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
-             WHERE tt.task_id IN (SELECT t.id FROM tasks t {filter})"
-        );
+        which: Links,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        let (sql, params) = match which {
+            Links::All => ("SELECT task_id, tag_id FROM task_tags".to_string(), &[][..]),
+            Links::Matching => (
+                format!(
+                    "SELECT task_id, tag_id FROM task_tags
+                     WHERE task_id IN (SELECT t.id FROM tasks t {filter})"
+                ),
+                params,
+            ),
+        };
         let mut stmt = self.conn.prepare(&sql).map_err(read_error)?;
-        let rows = stmt
-            .query_map(params, |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Value>(2)?,
-                ))
-            })
-            .map_err(read_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(read_error)?;
-        let mut tags: HashMap<String, BTreeSet<TagName>> = HashMap::new();
-        for (task, tag_id, name) in rows {
-            // A bad name is reported against the tag row that holds it.
-            let field = Field {
-                table: "tags",
-                key: &tag_id,
-            };
-            let name = field.tag_name("name", text(field, &name, "name")?)?;
-            tags.entry(task).or_default().insert(name);
+        let mut rows = stmt.query(params).map_err(read_error)?;
+        let mut links: HashMap<String, Vec<String>> = HashMap::new();
+        while let Some(row) = rows.next().map_err(read_error)? {
+            let tag = text_ref(row, 1)?.to_string();
+            let task = text_ref(row, 0)?;
+            match links.get_mut(task) {
+                Some(list) => list.push(tag),
+                None => {
+                    links.insert(task.to_string(), vec![tag]);
+                }
+            }
         }
-        Ok(tags)
+        Ok(links)
+    }
+
+    /// The name of the tag with this ID, checked once and then kept in
+    /// `names`. `None` if no such tag row exists (only possible with
+    /// foreign keys turned off), matching the old join, which skipped it.
+    fn tag_name(&self, names: &mut HashMap<String, TagName>, id: &str) -> Result<Option<TagName>> {
+        if let Some(name) = names.get(id) {
+            return Ok(Some(name.clone()));
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT name FROM tags WHERE id = ?1")
+            .map_err(read_error)?;
+        let Some(raw) = stmt
+            .query_row(params![id], |row| row.get::<_, Value>(0))
+            .optional()
+            .map_err(read_error)?
+        else {
+            return Ok(None);
+        };
+        // A bad name is reported against the tag row that holds it.
+        let field = Field {
+            table: "tags",
+            key: id,
+        };
+        let name = field.tag_name("name", text(field, &raw, "name")?)?;
+        names.insert(id.to_string(), name.clone());
+        Ok(Some(name))
+    }
+}
+
+/// Which tag links [`Reader::load`] reads.
+#[derive(Debug, Clone, Copy)]
+enum Links {
+    /// Only those of the tasks being loaded.
+    Matching,
+    /// All of them.
+    All,
+}
+
+/// A key column (task or tag ID) as text, read in place. Keys are declared
+/// `TEXT PRIMARY KEY`/`REFERENCES`, so another type is a broken row.
+fn text_ref<'r>(row: &'r Row<'_>, column: usize) -> Result<&'r str> {
+    match row.get_ref(column).map_err(read_error)? {
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).map_err(|_| bad_key(row, column)),
+        _ => Err(bad_key(row, column)),
+    }
+}
+
+fn bad_key(row: &Row<'_>, column: usize) -> Error {
+    let value = row
+        .get::<_, Value>(column)
+        .map_or_else(|_| "?".to_string(), key_text);
+    Error::BadRow {
+        table: "task_tags",
+        key: value,
+        column: if column == 0 { "task_id" } else { "tag_id" },
     }
 }
 

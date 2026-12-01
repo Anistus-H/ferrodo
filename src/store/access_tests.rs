@@ -242,7 +242,7 @@ fn project_lookup_ignores_case() {
 }
 
 #[test]
-fn subtasks_and_live_tasks_are_live_and_ordered() {
+fn subtasks_are_ordered_and_live_tasks_are_live() {
     let (_tmp, mut store) = store();
     let parent = task(1, "Parent");
     let mut late = task(2, "Late child");
@@ -267,7 +267,10 @@ fn subtasks_and_live_tasks_are_live_and_ordered() {
         .unwrap();
     let ids = |list: &[Task]| list.iter().map(|t| t.short_id.get()).collect::<Vec<_>>();
     assert_eq!(ids(&subtasks), [3, 2]);
-    assert_eq!(ids(&live), [1, 3, 2]);
+    // `live_tasks` has no order; the views sort.
+    let mut live = ids(&live);
+    live.sort_unstable();
+    assert_eq!(live, [1, 2, 3]);
 }
 
 #[test]
