@@ -44,6 +44,30 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  perf:
+    name: view speed (release)
+    runs-on: ubuntu-latest
+    # Reports without blocking for now: the shared runners' speed is not
+    # known yet and the margin is a few ms. Make it strict once a few runs
+    # show real numbers (see the job log for each view's time).
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: perf
+
+      # Spec §15.4: every CLI view of 10,000 tasks in under 50 ms. The test
+      # runs only in release builds (it is ignored in debug ones).
+      - name: Views of 10,000 tasks under 50 ms
+        run: cargo test --release --locked --lib views_are_fast_enough -- --nocapture
+
   msrv:
     name: MSRV (1.89)
     runs-on: ubuntu-latest

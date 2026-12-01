@@ -19,10 +19,12 @@ use crate::store::{Operation, Store, Writer};
 mod complete;
 mod delete;
 mod edit;
+mod views;
 
 pub use complete::{CompleteReport, ReopenReport};
 pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
+pub use views::{View, ViewRow};
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub struct Settings {
     pub undo_depth: usize,
     /// Complete a parent when its last open subtask is completed.
     pub auto_complete_parent: bool,
+    /// Show done subtasks under an open parent in the views.
+    pub show_done_subtasks: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +42,7 @@ impl Default for Settings {
         Self {
             undo_depth: 100,
             auto_complete_parent: false,
+            show_done_subtasks: true,
         }
     }
 }

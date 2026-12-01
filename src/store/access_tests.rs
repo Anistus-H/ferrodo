@@ -242,7 +242,7 @@ fn project_lookup_ignores_case() {
 }
 
 #[test]
-fn subtasks_and_live_tasks_are_live_and_ordered() {
+fn subtasks_are_ordered_and_live_tasks_are_live() {
     let (_tmp, mut store) = store();
     let parent = task(1, "Parent");
     let mut late = task(2, "Late child");
@@ -267,7 +267,10 @@ fn subtasks_and_live_tasks_are_live_and_ordered() {
         .unwrap();
     let ids = |list: &[Task]| list.iter().map(|t| t.short_id.get()).collect::<Vec<_>>();
     assert_eq!(ids(&subtasks), [3, 2]);
-    assert_eq!(ids(&live), [1, 3, 2]);
+    // `live_tasks` has no order; the views sort.
+    let mut live = ids(&live);
+    live.sort_unstable();
+    assert_eq!(live, [1, 2, 3]);
 }
 
 #[test]
@@ -670,6 +673,82 @@ fn values_of_the_wrong_type_are_reported() {
 }
 
 #[test]
+fn bad_project_and_tag_rows_are_reported() {
+    let (_tmp, mut store) = store();
+    let work = seed(&mut store);
+    let mut t = task(1, "x");
+    t.project = Some(ProjectRef {
+        id: work.id,
+        name: work.name.clone(),
+    });
+    t.tags = names(&["a"]);
+    store.write(&op("add"), |w| w.insert_task(&t)).unwrap();
+    let key = t.id.to_string();
+    let tag_a = TagId::from_parts(now(), 10).to_string();
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    let load = |store: &mut Store| store.read(|r| r.live_tasks()).unwrap_err();
+    let reported = |err: Error| match err {
+        Error::BadRow { table, key, column } => (table, key, column),
+        other => panic!("{other:?}"),
+    };
+
+    // A bad tag name is reported against the tag row.
+    store
+        .conn
+        .execute("UPDATE tags SET name = 'A b' WHERE id = ?1", params![tag_a])
+        .unwrap();
+    assert_eq!(reported(load(&mut store)), ("tags", tag_a.clone(), "name"));
+    store
+        .conn
+        .execute("UPDATE tags SET name = 'a' WHERE id = ?1", params![tag_a])
+        .unwrap();
+
+    // Project problems are reported against the task's project_id.
+    store
+        .conn
+        .execute("UPDATE projects SET name = 'bad name'", [])
+        .unwrap();
+    assert_eq!(
+        reported(load(&mut store)),
+        ("tasks", key.clone(), "project_id")
+    );
+    store
+        .conn
+        .execute("UPDATE projects SET name = 'Work'", [])
+        .unwrap();
+    store
+        .conn
+        .pragma_update(None, "foreign_keys", "OFF")
+        .unwrap();
+    for value in ["'no-such-project'", "5"] {
+        store
+            .conn
+            .execute(
+                &format!("UPDATE tasks SET project_id = {value} WHERE id = ?1"),
+                params![key],
+            )
+            .unwrap();
+        assert_eq!(
+            reported(load(&mut store)),
+            ("tasks", key.clone(), "project_id"),
+            "{value}"
+        );
+    }
+
+    // Fixed again, everything loads.
+    store
+        .conn
+        .execute(
+            "UPDATE tasks SET project_id = ?1 WHERE id = ?2",
+            params![work.id.to_string(), key],
+        )
+        .unwrap();
+    #[allow(clippy::redundant_closure_for_method_calls)]
+    let live = store.read(|r| r.live_tasks()).unwrap();
+    assert_eq!(live, vec![t]);
+}
+
+#[test]
 fn many_tasks_load_with_their_own_tags() {
     let (_tmp, mut store) = store();
     seed(&mut store);
@@ -693,29 +772,6 @@ fn many_tasks_load_with_their_own_tags() {
     // see reading_works_while_another_process_writes
     let live = store.read(|r| r.live_tasks()).unwrap();
     assert_eq!(live, tasks);
-}
-
-#[test]
-#[ignore = "timing only: cargo test --release -- --ignored live_tasks_timing --nocapture"]
-fn live_tasks_timing() {
-    let (_tmp, mut store) = store();
-    seed(&mut store);
-    let tasks: Vec<Task> = (1..=5000)
-        .map(|n| {
-            let mut t = task(n, "x");
-            t.tags = names(&["a", "b"]);
-            t
-        })
-        .collect();
-    store
-        .write(&op("add"), |w| {
-            tasks.iter().try_for_each(|t| w.insert_task(t))
-        })
-        .unwrap();
-    let start = std::time::Instant::now();
-    #[allow(clippy::redundant_closure_for_method_calls)]
-    let live = store.read(|r| r.live_tasks()).unwrap();
-    eprintln!("live_tasks: {} tasks in {:?}", live.len(), start.elapsed());
 }
 
 #[test]
