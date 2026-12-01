@@ -699,29 +699,6 @@ fn many_tasks_load_with_their_own_tags() {
 }
 
 #[test]
-#[ignore = "timing only: cargo test --release -- --ignored live_tasks_timing --nocapture"]
-fn live_tasks_timing() {
-    let (_tmp, mut store) = store();
-    seed(&mut store);
-    let tasks: Vec<Task> = (1..=5000)
-        .map(|n| {
-            let mut t = task(n, "x");
-            t.tags = names(&["a", "b"]);
-            t
-        })
-        .collect();
-    store
-        .write(&op("add"), |w| {
-            tasks.iter().try_for_each(|t| w.insert_task(t))
-        })
-        .unwrap();
-    let start = std::time::Instant::now();
-    #[allow(clippy::redundant_closure_for_method_calls)]
-    let live = store.read(|r| r.live_tasks()).unwrap();
-    eprintln!("live_tasks: {} tasks in {:?}", live.len(), start.elapsed());
-}
-
-#[test]
 fn tasks_created_in_the_same_millisecond_keep_their_short_id_order() {
     let (_tmp, mut store) = store();
     let parent = task(1, "Parent");
