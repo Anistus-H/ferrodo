@@ -629,6 +629,51 @@ mod tests {
     }
 
     #[test]
+    fn done_tasks_are_not_colored() {
+        // A done subtask under an open parent, and a done top-level task:
+        // neither is overdue, whatever its due date.
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Report due:today"]);
+        ok(&mut s, &["add", "agenda due:2026-10-01", "--parent", "1"]);
+        ok(&mut s, &["add", "draft", "--parent", "1"]);
+        ok(&mut s, &["add", "Old errand due:2026-10-02"]);
+        ok(&mut s, &["done", "2", "4"]);
+        let (result, out, _) = run_full(&mut s, &["list", "is:all"], true, None);
+        result.unwrap();
+        assert!(out.contains("Oct 01"), "{out}");
+        assert!(out.contains("Oct 02"), "{out}");
+        assert!(!out.contains("\x1b[31m"), "{out}");
+        assert!(out.contains("\x1b[33mtoday\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn upcoming_shows_subtask_due_dates() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Weekly report @work due:2026-10-12"]);
+        ok(&mut s, &["add", "draft due:2026-10-10", "--parent", "1"]);
+        ok(&mut s, &["add", "send", "--parent", "1"]);
+        ok(&mut s, &["add", "Plan trip @home"]);
+        ok(
+            &mut s,
+            &["add", "book flights due:2026-10-20", "--parent", "4"],
+        );
+        ok(&mut s, &["add", "pack due:2026-10-25", "--parent", "4"]);
+        let (out, _) = listed(&mut s, &["upcoming"]);
+        insta::assert_snapshot!(out);
+        let line = |title: &str| {
+            out.lines()
+                .find(|l| l.contains(title))
+                .unwrap_or_else(|| panic!("{title}: {out}"))
+                .to_string()
+        };
+        assert!(line("draft").contains("tomorrow"), "{out}");
+        assert!(line("pack").contains("Oct 25"), "{out}");
+        // Top-level rows leave it to their date line.
+        assert!(!line("Weekly report").contains("Oct 12"), "{out}");
+        assert!(out.starts_with(" ID  PRI  DUE"), "{out}");
+    }
+
+    #[test]
     fn a_bad_filter_is_a_usage_error() {
         let (_tmp, mut s) = service();
         let (result, _) = run(&mut s, &["list", "p:x"]);
@@ -789,6 +834,22 @@ mod tests {
             "{out:?}"
         );
         assert!(!out.contains('\u{1b}'), "{out:?}");
+    }
+
+    #[test]
+    fn notes_with_windows_line_endings() {
+        // Notes written on Windows end each line in CR LF; only a lone CR
+        // is shown escaped.
+        let (_tmp, mut s) = service();
+        ok(
+            &mut s,
+            &["add", "a", "--note", "first\r\nsecond\r\nover\rwrite"],
+        );
+        let out = shown(&mut s, "1");
+        assert!(
+            out.ends_with("\nfirst\nsecond\nover\\u{d}write\n"),
+            "{out:?}"
+        );
     }
 
     #[test]

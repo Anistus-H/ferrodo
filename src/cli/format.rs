@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use super::table::Paint;
 use crate::model::{Priority, TagName};
@@ -68,7 +68,8 @@ pub(crate) fn width(text: &str) -> usize {
 }
 
 /// `text` cut to at most `max` terminal columns, ending in `…` when cut.
-/// Never splits a character.
+/// Never splits a character. Prefixes are measured whole, with [`width`],
+/// so emoji sequences (`⚠️`, `👨‍👩‍👧`) are counted the way the table pads them.
 pub(crate) fn cut(text: &str, max: usize) -> String {
     if width(text) <= max {
         return text.to_string();
@@ -76,14 +77,14 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
     let Some(room) = max.checked_sub(1) else {
         return String::new();
     };
-    let mut used = 0;
-    let mut kept: String = text
-        .chars()
-        .take_while(|c| {
-            used += c.width().unwrap_or(0);
-            used <= room
-        })
-        .collect();
+    // Titles are short, so measuring each prefix is cheap enough.
+    let end = text
+        .char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .take_while(|&end| width(&text[..end]) <= room)
+        .last()
+        .unwrap_or(0);
+    let mut kept = text[..end].to_string();
     kept.push('…');
     kept
 }
@@ -145,5 +146,23 @@ mod tests {
         assert_eq!(cut("👍 done well", 6), "👍 do…");
         assert_eq!(cut("abc", 0), "");
         assert_eq!(cut("abc", 1), "…");
+    }
+
+    #[test]
+    fn cut_never_overflows_with_emoji_sequences() {
+        // VS16 emoji take 2 columns as a whole but 1 per character; ZWJ
+        // families take 2 as a whole but 6 per character. The cut must use
+        // the same measure as the padding.
+        for text in [
+            "⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️ check the alarms",
+            "❤️ ☺️x 1️⃣ ✔️ done",
+            "👨‍👩‍👧 family 👨‍👩‍👧 dinner 👍🏽",
+        ] {
+            for max in 1..=width(text) {
+                let kept = cut(text, max);
+                assert!(width(&kept) <= max, "{text:?} at {max}: {kept:?}");
+            }
+        }
+        assert_eq!(cut("⚠️⚠️⚠️ x", 5), "⚠️⚠️…");
     }
 }

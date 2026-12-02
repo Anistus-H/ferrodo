@@ -131,8 +131,8 @@ pub(crate) enum Layout {
 
 /// The lines of a listing; empty when there are no rows.
 ///
-/// Columns: ID, PRI, then DUE (or DONE, or nothing for Upcoming, which is
-/// grouped under date lines), TITLE, and PROJECT and TAGS when any task in
+/// Columns: ID, PRI, then DUE (or DONE; Upcoming is grouped under date
+/// lines and has DUE only for subtasks' own dates), TITLE, and PROJECT and TAGS when any task in
 /// the listing has one. Subtasks sit under their row with `├ [x]` / `└ [ ]`;
 /// a context row's title is in parentheses (and dim); a parent shows
 /// `(done/total)` over all its subtasks; a done task outside the Done view
@@ -152,11 +152,19 @@ pub(crate) fn listing(
     };
     let has_project = tasks().any(|task| task.project.is_some());
     let has_tags = tasks().any(|task| !task.tags.is_empty());
+    // Upcoming's date lines give the top-level dates; a DUE column shows
+    // subtasks' own dates when any has one.
+    let subtask_due = layout == Layout::Upcoming
+        && rows
+            .iter()
+            .flat_map(|row| &row.subtasks)
+            .any(|sub| sub.schedule.due().is_some());
 
     let mut headers = vec!["ID", "PRI"];
     match layout {
         Layout::Due => headers.push("DUE"),
         Layout::Done => headers.push("DONE"),
+        Layout::Upcoming if subtask_due => headers.push("DUE"),
         Layout::Upcoming => {}
     }
     let flex = headers.len();
@@ -177,13 +185,9 @@ pub(crate) fn listing(
             Cell::plain(format::priority(task.priority)),
         ];
         match layout {
-            Layout::Due => {
-                let (text, paint) = task
-                    .schedule
-                    .due()
-                    .map_or((String::new(), Paint::Plain), |due| format::due(due, today));
-                cells.push(Cell::painted(text, paint));
-            }
+            Layout::Due => cells.push(due_cell(task, today)),
+            Layout::Upcoming if subtask_due && !top => cells.push(due_cell(task, today)),
+            Layout::Upcoming if subtask_due => cells.push(Cell::plain("")),
             Layout::Done => {
                 let done = task.status.completed_at().map_or(String::new(), |at| {
                     format::done_on(at.to_zoned_datetime(output.tz.clone()).date(), today)
@@ -232,6 +236,19 @@ pub(crate) fn listing(
         lines,
     }
     .render(output.width, output.color)
+}
+
+/// A task's DUE cell: its due words, red when overdue and yellow when due
+/// today, but never colored once the task is done.
+fn due_cell(task: &Task, today: Date) -> Cell {
+    match task.schedule.due() {
+        None => Cell::plain(""),
+        Some(due) if task.status.is_done() => Cell::plain(format::due(due, today).0),
+        Some(due) => {
+            let (text, paint) = format::due(due, today);
+            Cell::painted(text, paint)
+        }
+    }
 }
 
 /// A top-level row's title cell: `(title)` dim for a context row, `[x]`
@@ -343,7 +360,8 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<Str
     }
     if let Some(notes) = &task.notes {
         lines.push(String::new());
-        lines.extend(escape_controls(notes).lines().map(str::to_string));
+        // `lines` drops CR LF line endings too; a lone CR is escaped.
+        lines.extend(notes.lines().map(escape_controls));
     }
     lines
 }

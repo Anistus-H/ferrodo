@@ -213,6 +213,25 @@ mod tests {
     }
 
     #[test]
+    fn emoji_sequences_keep_the_columns_aligned() {
+        let t = table(&[
+            &["1", "⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️⚠️ check the alarms", "work"],
+            &["2", "👨‍👩‍👧 family dinner at home", "home"],
+        ]);
+        for width in [30, 40] {
+            let lines = t.render(Some(width), false);
+            assert!(
+                lines.iter().all(|l| format::width(l) <= width),
+                "{width}: {lines:#?}"
+            );
+            // PROJECT starts at the same column on every line.
+            let column = |l: &str| format::width(&l[..l.rfind("  ").unwrap()]);
+            assert_eq!(column(&lines[1]), column(&lines[0]), "{lines:#?}");
+            assert_eq!(column(&lines[2]), column(&lines[0]), "{lines:#?}");
+        }
+    }
+
+    #[test]
     fn a_narrow_terminal_keeps_ten_title_columns() {
         let t = table(&[&["1", "A title that is long", "a-very-long-project-name"]]);
         let lines = t.render(Some(30), false);
