@@ -1,0 +1,12 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+ ID  PRI  TITLE           PROJECT
+Sat Oct 10 (tomorrow)
+  1  !!   Call dentist    home
+Mon Oct 12
+  2       Weekly report   work
+  3       Gym
+Tue Jan 05 2027
+  4       Renew passport

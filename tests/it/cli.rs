@@ -123,3 +123,77 @@ fn quiet_never_hides_errors() {
         .stdout("")
         .stderr("error: task 99 not found\n");
 }
+
+#[test]
+fn piped_listings_have_no_color() {
+    let home = Home::new();
+    home.fdo()
+        .args(["add", "late due:2026-10-01"])
+        .assert()
+        .success();
+    let out = home
+        .fdo()
+        .arg("list")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("Oct 01"), "{out}");
+    assert!(!out.contains('\x1b'), "{out}");
+}
+
+#[test]
+fn color_always_when_piped() {
+    let home = Home::new();
+    let long = "word ".repeat(40);
+    home.fdo()
+        .args(["add", &format!("{long}due:2026-10-01")])
+        .assert()
+        .success();
+    let out = home
+        .fdo()
+        .args(["--color", "always", "list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("\x1b[31mOct 01\x1b[0m"), "{out}");
+    assert!(
+        out.contains(long.trim_end()),
+        "a piped title is never cut: {out}"
+    );
+}
+
+#[test]
+fn no_color_is_respected() {
+    let home = Home::new();
+    home.fdo()
+        .args(["add", "late due:2026-10-01"])
+        .assert()
+        .success();
+    let out = home
+        .fdo()
+        .env("NO_COLOR", "1")
+        .args(["--color", "auto", "list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(!String::from_utf8(out).unwrap().contains('\x1b'));
+}
+
+#[test]
+fn an_empty_list_says_so_on_stderr() {
+    let home = Home::new();
+    home.fdo()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("no tasks\n");
+}

@@ -1,0 +1,11 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+ ID  PRI  DUE     TITLE          PROJECT  TAGS
+  1  !!!  Oct 04  Fix login bug  work     +backend
+  2       today   Write tests …  work
+  3               ├ [x] unit
+  4       Oct 15  └ [ ] integr…
+  5               Buy milk
+  6               A very long …

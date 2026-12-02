@@ -5,12 +5,29 @@
 
 use std::io::Write;
 
-use super::args::Command;
-use super::output;
-use crate::error::{Error, Result};
-use crate::service::{AddOptions, TaskService};
+use jiff::tz::TimeZone;
 
-/// Runs `command`, writing its success messages to `out` unless `quiet`.
+use super::args::{Command, ViewArg};
+use super::output::{self, Layout};
+use crate::error::{Error, Result};
+use crate::service::{AddOptions, TaskService, View};
+
+/// How output is printed: from the flags and the terminal.
+#[derive(Debug, Clone)]
+pub(crate) struct Output {
+    /// `-q`: no success messages.
+    pub quiet: bool,
+    /// ANSI colors.
+    pub color: bool,
+    /// The terminal width to fit, or `None` when not printing to a terminal
+    /// (nothing is cut then).
+    pub width: Option<usize>,
+    /// The timezone times are shown in.
+    pub tz: TimeZone,
+}
+
+/// Runs `command`. Listings go to `out`; success messages go to `out`
+/// unless `quiet`; `no tasks` and similar notes go to `err` unless `quiet`.
 ///
 /// # Errors
 ///
@@ -19,10 +36,21 @@ use crate::service::{AddOptions, TaskService};
 pub(crate) fn execute(
     command: Command,
     service: &mut TaskService,
-    quiet: bool,
+    output: &Output,
     out: &mut impl Write,
+    err: &mut impl Write,
 ) -> Result<()> {
     let lines = match command {
+        Command::List { filter, view } => return list(service, view, &filter, output, out, err),
+        Command::Today { filter } => {
+            return list(service, ViewArg::Today, &filter, output, out, err);
+        }
+        Command::Upcoming { filter } => {
+            return list(service, ViewArg::Upcoming, &filter, output, out, err);
+        }
+        Command::Inbox { filter } => {
+            return list(service, ViewArg::Inbox, &filter, output, out, err);
+        }
         Command::Add { text, parent, note } => {
             let options = AddOptions {
                 notes: note,
@@ -35,18 +63,63 @@ pub(crate) fn execute(
         Command::Delete { ids, force } => output::deleted(&service.delete(&ids, force)?),
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
     };
-    if quiet {
+    if output.quiet {
         return Ok(());
     }
-    print(out, &lines)
+    print(out, &lines, SAVED)
 }
 
-/// Writes the message lines of a command whose change is already saved.
+/// `fdo list` and its shortcuts.
+fn list(
+    service: &mut TaskService,
+    view: ViewArg,
+    filter: &[String],
+    output: &Output,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<()> {
+    let (view, layout) = match view {
+        ViewArg::Today => (View::Today, Layout::Due),
+        ViewArg::Upcoming => (View::Upcoming, Layout::Upcoming),
+        ViewArg::Inbox => (View::Inbox, Layout::Due),
+        ViewArg::All => (View::All, Layout::Due),
+        ViewArg::Done => (View::Done, Layout::Done),
+    };
+    // clap hands every argument after the first filter word to the filter,
+    // so an option written after the words arrives here.
+    if filter.iter().any(|word| word.starts_with("--")) {
+        return Err(Error::NotAllowed {
+            reason: "options go before the filter words".to_string(),
+            hint: Some("e.g. fdo list --view done @work -old"),
+        });
+    }
+    let rows = service.view(&view, &filter.join(" "))?;
+    let lines = output::listing(&rows, layout, service.today(), output);
+    if lines.is_empty() {
+        note(err, output, "no tasks");
+        return Ok(());
+    }
+    print(out, &lines, "cannot write the output")
+}
+
+/// A note for the user on `err` (`no tasks`), unless `quiet`. A failure to
+/// write it is ignored: there is nowhere left to report it.
+fn note(err: &mut impl Write, output: &Output, text: &str) {
+    if !output.quiet {
+        let _ = writeln!(err, "{text}");
+    }
+}
+
+/// The error context for output lost after a change was saved.
+const SAVED: &str = "the change was saved, but its output could not be written";
+
+/// Writes `lines` to `out`.
 ///
-/// A closed pipe (`fdo done 4 | head -0`) is not a failure: the reader just
-/// stopped listening. Any other write error is reported, saying that the
-/// change was saved, so nobody retries it and makes a duplicate.
-fn print(out: &mut impl Write, lines: &[String]) -> Result<()> {
+/// A closed pipe (`fdo list | head -3`) is not a failure: the reader just
+/// stopped listening. Any other write error is reported with `context`;
+/// after a change, that says the change was saved, so nobody retries it and
+/// makes a duplicate.
+fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
     let written = lines
         .iter()
         .try_for_each(|line| writeln!(out, "{line}"))
@@ -54,7 +127,7 @@ fn print(out: &mut impl Write, lines: &[String]) -> Result<()> {
     match written {
         Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         Err(source) => Err(Error::Io {
-            context: "the change was saved, but its output could not be written".to_string(),
+            context: context.to_string(),
             source,
         }),
         Ok(()) => Ok(()),
@@ -67,16 +140,36 @@ mod tests {
 
     use super::*;
     use crate::cli::args::Cli;
+    use crate::cli::format;
     use crate::service::Settings;
     use crate::service::test_support::*;
 
-    /// Parses `args` (after `fdo`) and runs the command.
-    fn run(service: &mut TaskService, args: &[&str]) -> (Result<()>, String) {
+    /// Parses `args` (after `fdo`) and runs the command, printing as to a
+    /// pipe (no width) without color, in UTC. Returns stdout and stderr.
+    fn run_full(
+        service: &mut TaskService,
+        args: &[&str],
+        color: bool,
+        width: Option<usize>,
+    ) -> (Result<()>, String, String) {
         let cli = Cli::try_parse_from(std::iter::once("fdo").chain(args.iter().copied()))
             .unwrap_or_else(|err| panic!("{args:?}: {err}"));
-        let mut out = Vec::new();
-        let result = execute(cli.command.unwrap(), service, cli.quiet, &mut out);
-        (result, String::from_utf8(out).unwrap())
+        let output = Output {
+            quiet: cli.quiet,
+            color,
+            width,
+            tz: jiff::tz::TimeZone::UTC,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let result = execute(cli.command.unwrap(), service, &output, &mut out, &mut err);
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (result, text(out), text(err))
+    }
+
+    /// [`run_full`] without color or width, stdout only.
+    fn run(service: &mut TaskService, args: &[&str]) -> (Result<()>, String) {
+        let (result, out, _) = run_full(service, args, false, None);
+        (result, out)
     }
 
     /// Runs a command that must succeed and returns its output.
@@ -322,7 +415,13 @@ mod tests {
 
     fn run_into(service: &mut TaskService, args: &[&str], out: &mut impl Write) -> Result<()> {
         let cli = Cli::try_parse_from(std::iter::once("fdo").chain(args.iter().copied())).unwrap();
-        execute(cli.command.unwrap(), service, cli.quiet, out)
+        let output = Output {
+            quiet: cli.quiet,
+            color: false,
+            width: None,
+            tz: jiff::tz::TimeZone::UTC,
+        };
+        execute(cli.command.unwrap(), service, &output, out, &mut Vec::new())
     }
 
     #[test]
@@ -348,5 +447,193 @@ mod tests {
             err.report()
         );
         assert!(by_short_id(&mut s, 1).is_some());
+    }
+
+    // ---- listings ---------------------------------------------------------
+
+    /// stdout and stderr of a listing, piped (no width), no color.
+    fn listed(service: &mut TaskService, args: &[&str]) -> (String, String) {
+        let (result, out, err) = run_full(service, args, false, None);
+        result.unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        (out, err)
+    }
+
+    /// The spec's example, more or less: priorities, due words, subtasks.
+    fn work_week(s: &mut TaskService) {
+        ok(
+            s,
+            &["add", "Fix login bug @work +backend p:h due:2026-10-04"],
+        );
+        ok(s, &["add", "Write tests @work due:today"]);
+        ok(s, &["add", "unit", "--parent", "2"]);
+        ok(s, &["add", "integration due:2026-10-15", "--parent", "2"]);
+        ok(s, &["done", "3"]);
+        ok(s, &["add", "Buy milk"]);
+    }
+
+    #[test]
+    fn list_all() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (out, err) = listed(&mut s, &["list"]);
+        insta::assert_snapshot!(out);
+        assert_eq!(err, "");
+    }
+
+    #[test]
+    fn list_cuts_titles_to_the_width() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(
+            &mut s,
+            &[
+                "add",
+                "A very long title that will not fit in forty columns",
+            ],
+        );
+        let (result, out, _) = run_full(&mut s, &["list"], false, Some(50));
+        result.unwrap();
+        assert!(out.lines().all(|l| format::width(l) <= 50), "{out}");
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn context_rows() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Plan trip @home"]);
+        ok(
+            &mut s,
+            &["add", "book flights due:2026-10-20", "--parent", "1"],
+        );
+        ok(&mut s, &["add", "pack", "--parent", "1"]);
+        let (out, _) = listed(&mut s, &["upcoming"]);
+        insta::assert_snapshot!(out);
+        assert!(out.contains("(Plan trip) (0/2)"), "{out}");
+    }
+
+    #[test]
+    fn upcoming_groups() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Call dentist @home p:m due:2026-10-10"]);
+        ok(&mut s, &["add", "Weekly report @work due:2026-10-12"]);
+        ok(&mut s, &["add", "Gym due:2026-10-12"]);
+        ok(&mut s, &["add", "Renew passport due:2027-01-05"]);
+        ok(&mut s, &["add", "Today's thing due:today"]);
+        let (out, _) = listed(&mut s, &["upcoming"]);
+        insta::assert_snapshot!(out);
+        assert!(!out.contains("DUE"), "{out}");
+        for heading in ["Sat Oct 10 (tomorrow)", "Mon Oct 12", "Tue Jan 05 2027"] {
+            assert!(out.lines().any(|l| l == heading), "{heading}: {out}");
+        }
+    }
+
+    #[test]
+    fn done_view() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Standup"]);
+        ok(&mut s, &["add", "Fix login bug p:h"]);
+        ok(&mut s, &["done", "1", "2"]);
+        let mut older = by_short_id(&mut s, 2).unwrap();
+        older.status = crate::model::Status::Done {
+            completed_at: ts("2026-10-08T09:00:00Z"),
+        };
+        save(&mut s, &older);
+        let (out, _) = listed(&mut s, &["list", "--view", "done"]);
+        insta::assert_snapshot!(out);
+        assert!(out.starts_with(" ID  PRI  DONE"), "{out}");
+    }
+
+    #[test]
+    fn is_all_marks_done_tasks() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        ok(&mut s, &["add", "b"]);
+        ok(&mut s, &["done", "2"]);
+        let (out, _) = listed(&mut s, &["list", "is:all"]);
+        assert!(out.contains("[x] b"), "{out}");
+        assert!(!out.contains("[x] a"), "{out}");
+        let (done, _) = listed(&mut s, &["list", "--view", "done"]);
+        assert!(!done.contains("[x]"), "{done}");
+    }
+
+    #[test]
+    fn empty_columns_are_left_out() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a due:today"]);
+        let (out, _) = listed(&mut s, &["list"]);
+        assert_eq!(out.lines().next(), Some(" ID  PRI  DUE    TITLE"));
+    }
+
+    #[test]
+    fn an_empty_view_says_no_tasks() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a due:2026-10-20"]);
+        for args in [&["list", "@nope"][..], &["upcoming", "@nope"], &["today"]] {
+            assert_eq!(
+                listed(&mut s, args),
+                (String::new(), "no tasks\n".to_string())
+            );
+        }
+        assert_eq!(
+            listed(&mut s, &["-q", "list", "@nope"]),
+            (String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn color_on() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["add", "Plan trip"]);
+        ok(&mut s, &["add", "book flights due:today", "--parent", "6"]);
+        let (result, out, _) = run_full(&mut s, &["today"], true, None);
+        result.unwrap();
+        insta::assert_snapshot!(out);
+        assert!(out.contains("\x1b[31mOct 04\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[33mtoday\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2m(Plan trip) (0/1)\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn a_bad_filter_is_a_usage_error() {
+        let (_tmp, mut s) = service();
+        let (result, _) = run(&mut s, &["list", "p:x"]);
+        assert_eq!(result.unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn options_after_filter_words_are_refused() {
+        let (_tmp, mut s) = service();
+        let (result, _) = run(&mut s, &["list", "-old", "--view", "done"]);
+        let err = result.unwrap_err();
+        assert_eq!(err.to_string(), "options go before the filter words");
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn shortcuts_match_the_views() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["add", "Later due:2026-11-01"]);
+        for (short, view) in [
+            ("today", "today"),
+            ("upcoming", "upcoming"),
+            ("inbox", "inbox"),
+        ] {
+            assert_eq!(
+                listed(&mut s, &[short]),
+                listed(&mut s, &["list", "--view", view]),
+                "{short}"
+            );
+        }
+    }
+
+    #[test]
+    fn hyphen_filter_words() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (out, _) = listed(&mut s, &["list", "@work", "-backend"]);
+        assert!(!out.contains("Fix login bug"), "{out}");
+        assert!(out.contains("Write tests"), "{out}");
     }
 }

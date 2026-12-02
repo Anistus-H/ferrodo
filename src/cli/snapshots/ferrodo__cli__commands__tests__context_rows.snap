@@ -1,0 +1,8 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+ ID  PRI  TITLE               PROJECT
+Tue Oct 20
+  1       (Plan trip) (0/2)   home
+  2       └ [ ] book flights
