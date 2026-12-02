@@ -21,8 +21,9 @@ use crate::store::Writer;
 pub struct CompleteReport {
     /// The requested tasks that are now done, in the order asked for.
     pub completed: Vec<ShortId>,
-    /// Open subtasks completed along with their parent (`force`).
-    pub subtasks_completed: Vec<ShortId>,
+    /// Open subtasks completed along with their parent (`force`), as
+    /// `(parent, subtask)`: parents in request order, subtasks oldest first.
+    pub subtasks_completed: Vec<(ShortId, ShortId)>,
     /// Parents completed because their last open subtask was
     /// (`auto_complete_parent`).
     pub parents_completed: Vec<ShortId>,
@@ -93,7 +94,7 @@ impl TaskService {
                         hint: "use --force to complete them too",
                     });
                 }
-                extra.extend(blocking);
+                extra.extend(blocking.into_iter().map(|sub| (task.short_id, sub)));
             }
 
             // Recurring tasks as they were before completing, to spawn
@@ -108,8 +109,8 @@ impl TaskService {
                 }
                 mark_done(w, task, moment.now)?;
             }
-            for sub in extra {
-                report.subtasks_completed.push(sub.short_id);
+            for (parent, sub) in extra {
+                report.subtasks_completed.push((parent, sub.short_id));
                 mark_done(w, sub, moment.now)?;
             }
             if auto {
@@ -433,7 +434,7 @@ mod tests {
 
         let report = service.complete(&ids(&[1]), true).unwrap();
         assert_eq!(report.completed, ids(&[1]));
-        assert_eq!(report.subtasks_completed, ids(&[2, 3]));
+        assert_eq!(report.subtasks_completed, pairs(&[(1, 2), (1, 3)]));
         assert!(is_done(&mut service, 2) && is_done(&mut service, 3));
     }
 
@@ -444,7 +445,7 @@ mod tests {
             family(&mut service);
             let report = service.complete(&ids(&order), false).unwrap();
             assert_eq!(report.completed, ids(&order));
-            assert_eq!(report.subtasks_completed, ids(&[]));
+            assert_eq!(report.subtasks_completed, pairs(&[]));
         }
     }
 
@@ -907,5 +908,17 @@ mod tests {
         service.reopen(&ids(&[2])).unwrap();
         assert_eq!(service.undo().unwrap().as_deref(), Some("reopen 2"));
         assert!(is_done(&mut service, 1) && is_done(&mut service, 2));
+    }
+
+    #[test]
+    fn forced_subtasks_name_their_parent() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "First");
+        add_under(&mut service, "a", 1).unwrap();
+        add_under(&mut service, "b", 1).unwrap();
+        add(&mut service, "Second");
+        add_under(&mut service, "c", 4).unwrap();
+        let report = service.complete(&ids(&[4, 1]), true).unwrap();
+        assert_eq!(report.subtasks_completed, pairs(&[(4, 5), (1, 2), (1, 3)]));
     }
 }
