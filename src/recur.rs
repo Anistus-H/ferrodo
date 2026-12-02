@@ -13,8 +13,8 @@
 //! Dates are computed directly, never by stepping through the series, so an
 //! old anchor costs nothing.
 
-use jiff::ToSpan;
 use jiff::civil::Date;
+use jiff::{Span, ToSpan};
 
 use crate::model::{Interval, RecurRule, Recurrence, Unit, WeekdaySet};
 
@@ -58,7 +58,8 @@ fn next_by_interval(anchor: Date, interval: Interval, after: Date) -> Option<Dat
 fn next_by_days(anchor: Date, step: i64, after: Date) -> Option<Date> {
     let elapsed = i64::from((after - anchor).get_days());
     let k = elapsed / step + 1;
-    anchor.checked_add(k.checked_mul(step)?.days()).ok()
+    let days = Span::new().try_days(k.checked_mul(step)?).ok()?;
+    anchor.checked_add(days).ok()
 }
 
 /// Every `step` months from the anchor, each date computed from the anchor
@@ -69,7 +70,10 @@ fn next_by_months(anchor: Date, step: i64, after: Date) -> Option<Date> {
     // The last k whose month is not after `after`'s month; the next one is
     // in a later month, so it is the answer if this one is not.
     let k = (months(after) - months(anchor)) / step;
-    let at = |k: i64| anchor.checked_add(k.checked_mul(step)?.months()).ok();
+    let at = |k: i64| {
+        let months = Span::new().try_months(k.checked_mul(step)?).ok()?;
+        anchor.checked_add(months).ok()
+    };
     match at(k)? {
         date if date > after => Some(date),
         _ => at(k + 1),
@@ -246,6 +250,25 @@ mod tests {
             next(long, "2026-10-09", "2026-10-09"),
             Some(d("2029-07-04"))
         );
+    }
+
+    #[test]
+    fn dates_far_outside_the_app_s_range_never_panic() {
+        // Only years 0000–9999 are ever stored, but any `Date` is accepted:
+        // spans past jiff's limits give `None` instead of panicking.
+        let far = "-009999-01-01"; // Date::MIN
+        for rec in [
+            every(999, Unit::Day, far),
+            every(999, Unit::Week, far),
+            every(1, Unit::Month, far),
+            every(1, Unit::Year, far),
+            every(999, Unit::Year, far),
+        ] {
+            for due in ["9999-01-01", "9999-12-01"] {
+                let next = next(rec, due, due);
+                assert!(next.is_none_or(|date| date > d(due)), "{rec:?} {due}");
+            }
+        }
     }
 
     #[test]
