@@ -6,8 +6,8 @@
 
 use std::collections::HashSet;
 
-use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::{Span, Timestamp};
 
 use super::{TaskService, ensure_tag};
 use crate::clock::Moment;
@@ -245,11 +245,52 @@ fn spawn_next(w: &mut Writer<'_>, done: &Task, moment: Moment) -> Result<Option<
         deleted_at: None,
     };
     w.insert_task(&next)?;
+    copy_subtasks(w, done, &next, next_due - due, moment)?;
     Ok(Some(NextInstance {
         completed: done.short_id,
         next: next.short_id,
         due: next_due,
     }))
+}
+
+/// Copies every live subtask of `done` under `next` as an open subtask
+/// (§9.3), oldest first, each due date moved by `shift` like the parent's.
+fn copy_subtasks(
+    w: &mut Writer<'_>,
+    done: &Task,
+    next: &Task,
+    shift: Span,
+    moment: Moment,
+) -> Result<()> {
+    for sub in w.reader().subtasks(done.id)? {
+        for tag in &sub.tags {
+            ensure_tag(w, tag, moment.now)?;
+        }
+        // A subtask never recurs (I5); a due date moved past 9999-12-31 is
+        // dropped rather than blocking the completion.
+        let schedule = sub
+            .schedule
+            .due()
+            .and_then(|due| due.checked_add(shift).ok())
+            .map_or(Schedule::Unscheduled, Schedule::Due);
+        let copy = Task {
+            id: TaskId::generate(moment.now),
+            short_id: w.next_short_id()?,
+            title: sub.title,
+            notes: sub.notes,
+            status: Status::Open,
+            priority: sub.priority,
+            schedule,
+            project: next.project.clone(), // I3
+            tags: sub.tags,
+            parent: Some(next.id),
+            created_at: moment.now,
+            updated_at: moment.now,
+            deleted_at: None,
+        };
+        w.insert_task(&copy)?;
+    }
+    Ok(())
 }
 
 /// The parent, if it is live, still open and all its live subtasks are done.
@@ -289,7 +330,7 @@ pub(super) fn joined(ids: &[ShortId]) -> String {
 mod tests {
     use super::*;
     use crate::Error;
-    use crate::model::Recurrence;
+    use crate::model::{Priority, Recurrence};
     use crate::model::{ShortId, Status};
     use crate::service::test_support::*;
     use crate::service::{AddOptions, Settings};
@@ -652,6 +693,131 @@ mod tests {
             complete_one(&mut service, 1).next,
             vec![instance(1, 3, "2026-10-16")]
         );
+    }
+
+    // ---- subtasks of a recurring parent -------------------------------------
+
+    /// The live subtasks of task `id`, oldest first, as short IDs.
+    fn kids(service: &mut TaskService, id: u64) -> Vec<Task> {
+        let parent = by_short_id(service, id).unwrap();
+        service.store.read(|r| r.subtasks(parent.id)).unwrap()
+    }
+
+    fn short_ids(tasks: &[Task]) -> Vec<u64> {
+        tasks.iter().map(|t| t.short_id.get()).collect()
+    }
+
+    /// 1 "Weekly report" @work, weekly from 2026-10-09, with subtasks
+    /// 2 (due 10-08, +data, p:l), 3 (no due date) and 4 (deleted).
+    fn weekly_report(service: &mut TaskService) {
+        add(service, "Weekly report @work every:week due:2026-10-09");
+        add_under(service, "collect numbers due:2026-10-08 +data p:l", 1).unwrap();
+        add_under(service, "write it", 1).unwrap();
+        add_under(service, "old", 1).unwrap();
+        service.delete(&ids(&[4]), false).unwrap();
+    }
+
+    #[test]
+    fn subtasks_are_copied_open() {
+        let (_tmp, mut service) = service();
+        weekly_report(&mut service);
+        let report = service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(report.next, vec![instance(1, 5, "2026-10-16")]);
+        let next = by_short_id(&mut service, 5).unwrap();
+        let copies = kids(&mut service, 5);
+        assert_eq!(short_ids(&copies), [6, 7]);
+        let (collect, write) = (&copies[0], &copies[1]);
+        assert_eq!(collect.title.as_str(), "collect numbers");
+        assert_eq!(collect.schedule, Schedule::Due(d("2026-10-15")));
+        assert_eq!(collect.tags, by_short_id(&mut service, 2).unwrap().tags);
+        assert_eq!(collect.priority, Some(Priority::Low));
+        assert_eq!(write.schedule, Schedule::Unscheduled);
+        for copy in &copies {
+            assert_eq!(copy.status, Status::Open);
+            assert_eq!(copy.parent, Some(next.id)); // I1: 5 is top-level
+            assert_eq!(copy.project, next.project); // I3
+            assert_eq!(copy.schedule.recurrence(), None); // I5
+            assert_eq!((copy.created_at, copy.updated_at), (now(), now()));
+        }
+        assert_eq!(next.parent, None);
+        assert_eq!(by_short_id(&mut service, 8), None); // 4 was not copied
+        assert!(is_done(&mut service, 2) && is_done(&mut service, 3));
+    }
+
+    #[test]
+    fn done_subtasks_are_copied_open() {
+        let (_tmp, mut service) = service();
+        weekly_report(&mut service);
+        service.complete(&ids(&[2, 3]), false).unwrap();
+        service.complete(&ids(&[1]), false).unwrap();
+        let copies = kids(&mut service, 5);
+        assert_eq!(short_ids(&copies), [6, 7]);
+        assert!(copies.iter().all(|t| t.status == Status::Open));
+    }
+
+    #[test]
+    fn the_due_date_moves_with_the_parent() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "p every:month due:2026-01-31");
+        add_under(&mut service, "s due:2026-01-30", 1).unwrap();
+        let report = service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(report.next, vec![instance(1, 3, "2026-10-31")]);
+        let copy = by_short_id(&mut service, 4).unwrap();
+        assert_eq!(copy.schedule, Schedule::Due(d("2026-10-30")));
+    }
+
+    #[test]
+    fn a_listed_subtask_is_copied_once() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "p every:week due:today");
+        add_under(&mut service, "s", 1).unwrap();
+        let report = service.complete(&ids(&[2, 1]), false).unwrap();
+        assert_eq!(report.next, vec![instance(1, 3, "2026-10-16")]);
+        assert_eq!(short_ids(&kids(&mut service, 3)), [4]);
+        assert_eq!(by_short_id(&mut service, 5), None);
+    }
+
+    #[test]
+    fn an_auto_completed_parent_spawns() {
+        let settings = Settings {
+            auto_complete_parent: true,
+            ..Settings::default()
+        };
+        let (_tmp, mut service) = service_with(settings);
+        add(&mut service, "R every:week due:today");
+        add_under(&mut service, "s", 1).unwrap();
+        let report = service.complete(&ids(&[2]), false).unwrap();
+        assert_eq!(report.parents_completed, ids(&[1]));
+        assert_eq!(report.next, vec![instance(1, 3, "2026-10-16")]);
+        let copies = kids(&mut service, 3);
+        assert_eq!(short_ids(&copies), [4]);
+        assert_eq!(copies[0].title.as_str(), "s");
+        assert_eq!(copies[0].status, Status::Open);
+    }
+
+    #[test]
+    fn a_moved_due_date_past_9999_is_dropped() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "p every:year due:9998-06-01");
+        add_under(&mut service, "s due:9999-12-30", 1).unwrap();
+        let report = service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(report.next, vec![instance(1, 3, "9999-06-01")]);
+        let copy = by_short_id(&mut service, 4).unwrap();
+        assert_eq!(copy.schedule, Schedule::Unscheduled);
+    }
+
+    #[test]
+    fn undo_removes_the_copies() {
+        let (_tmp, mut service) = service();
+        weekly_report(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(service.undo().unwrap().as_deref(), Some("complete 1"));
+        for id in 5..=7 {
+            assert_eq!(by_short_id(&mut service, id), None, "{id}");
+        }
+        for id in 1..=3 {
+            assert!(!is_done(&mut service, id), "{id}");
+        }
     }
 
     // ---- reopen ----------------------------------------------------------
