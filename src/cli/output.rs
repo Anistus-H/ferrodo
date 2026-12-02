@@ -425,3 +425,20 @@ fn escape_controls(text: &str) -> String {
         })
         .collect()
 }
+
+/// `name  count` lines, names padded, counts right-aligned.
+pub(crate) fn counted(names: impl Iterator<Item = (String, usize)>) -> Vec<String> {
+    let names: Vec<(String, String)> = names.map(|(name, n)| (name, n.to_string())).collect();
+    let name_width = names.iter().map(|(name, _)| format::width(name)).max();
+    let count_width = names.iter().map(|(_, n)| n.len()).max();
+    let (Some(name_width), Some(count_width)) = (name_width, count_width) else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .map(|(name, n)| {
+            let pad = " ".repeat(name_width - format::width(name));
+            format!("{name}{pad}  {n:>count_width$}")
+        })
+        .collect()
+}

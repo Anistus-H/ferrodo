@@ -158,6 +158,12 @@ pub(crate) enum Command {
         id: ShortId,
     },
 
+    /// List projects with open tasks, and how many
+    Projects,
+
+    /// List tags with open tasks, and how many
+    Tags,
+
     /// Undo the last change
     Undo,
 }

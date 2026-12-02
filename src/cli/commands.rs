@@ -66,6 +66,20 @@ pub(crate) fn execute(
             let lines = output::detail(&detail, service.today(), &output.tz);
             return print(out, &lines, "cannot write the output");
         }
+        Command::Projects => {
+            let names = service.projects()?;
+            let names = names
+                .iter()
+                .map(|(name, n)| (name.as_str().to_string(), *n));
+            return counts(&output::counted(names), "no projects", output, out, err);
+        }
+        Command::Tags => {
+            let names = service.tags()?;
+            let names = names
+                .iter()
+                .map(|(name, n)| (format!("+{}", name.as_str()), *n));
+            return counts(&output::counted(names), "no tags", output, out, err);
+        }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
     };
     if output.quiet {
@@ -105,6 +119,21 @@ fn list(
         return Ok(());
     }
     print(out, &lines, "cannot write the output")
+}
+
+/// Prints a name/count listing, or `empty` on `err` when there is none.
+fn counts(
+    lines: &[String],
+    empty: &str,
+    output: &Output,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<()> {
+    if lines.is_empty() {
+        note(err, output, empty);
+        return Ok(());
+    }
+    print(out, lines, "cannot write the output")
 }
 
 /// A note for the user on `err` (`no tasks`), unless `quiet`. A failure to
@@ -768,5 +797,48 @@ mod tests {
         let (result, out) = run(&mut s, &["show", "99"]);
         assert_eq!(result.unwrap_err().exit_code(), 3);
         assert_eq!(out, "");
+    }
+
+    // ---- projects and tags --------------------------------------------------
+
+    #[test]
+    fn projects_list() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a @work"]);
+        ok(&mut s, &["add", "b @Work"]);
+        ok(&mut s, &["add", "c @home"]);
+        for n in 0..10 {
+            ok(&mut s, &["add", &format!("t{n} @work")]);
+        }
+        assert_eq!(
+            listed(&mut s, &["projects"]),
+            ("home   1\nwork  12\n".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn tags_list() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a +backend +ui"]);
+        ok(&mut s, &["add", "b +backend"]);
+        assert_eq!(
+            listed(&mut s, &["tags"]),
+            ("+backend  2\n+ui       1\n".to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn no_projects_or_tags_yet() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a @old +gone"]);
+        ok(&mut s, &["done", "1"]);
+        assert_eq!(
+            listed(&mut s, &["projects"]),
+            (String::new(), "no projects\n".to_string())
+        );
+        assert_eq!(
+            listed(&mut s, &["tags"]),
+            (String::new(), "no tags\n".to_string())
+        );
     }
 }
