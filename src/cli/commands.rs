@@ -61,6 +61,11 @@ pub(crate) fn execute(
         Command::Done { ids, force } => output::completed(&service.complete(&ids, force)?, &ids),
         Command::Reopen { ids } => output::reopened(&service.reopen(&ids)?, &ids),
         Command::Delete { ids, force } => output::deleted(&service.delete(&ids, force)?),
+        Command::Show { id } => {
+            let detail = service.show(id)?;
+            let lines = output::detail(&detail, service.today(), &output.tz);
+            return print(out, &lines, "cannot write the output");
+        }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
     };
     if output.quiet {
@@ -635,5 +640,133 @@ mod tests {
         let (out, _) = listed(&mut s, &["list", "@work", "-backend"]);
         assert!(!out.contains("Fix login bug"), "{out}");
         assert!(out.contains("Write tests"), "{out}");
+    }
+
+    // ---- show -------------------------------------------------------------
+
+    fn shown(service: &mut TaskService, id: &str) -> String {
+        listed(service, &["show", id]).0
+    }
+
+    #[test]
+    fn show_a_task() {
+        let (_tmp, mut s) = service();
+        ok(
+            &mut s,
+            &[
+                "add",
+                "Fix login bug @work +backend p:h due:2026-10-04",
+                "--note",
+                "Repro on staging.\nSee the ticket.",
+            ],
+        );
+        let out = shown(&mut s, "1");
+        insta::assert_snapshot!(out);
+        assert!(out.contains("Due        Oct 04 (5 days overdue)"), "{out}");
+    }
+
+    #[test]
+    fn show_due_words() {
+        let (_tmp, mut s) = service();
+        for due in ["today", "tomorrow", "2026-10-12", "2026-10-08"] {
+            ok(&mut s, &["add", &format!("t due:{due}")]);
+        }
+        let due_line = |s: &mut TaskService, id: &str| {
+            shown(s, id)
+                .lines()
+                .find(|l| l.trim_start().starts_with("Due"))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(due_line(&mut s, "1"), "Due        Oct 09 (today)");
+        assert_eq!(due_line(&mut s, "2"), "Due        Oct 10 (tomorrow)");
+        assert_eq!(due_line(&mut s, "3"), "Due        Oct 12 (in 3 days)");
+        assert_eq!(due_line(&mut s, "4"), "Due        Oct 08 (1 day overdue)");
+    }
+
+    #[test]
+    fn show_a_subtask() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Write tests @work"]);
+        ok(&mut s, &["add", "unit", "--parent", "1"]);
+        let out = shown(&mut s, "2");
+        assert!(out.contains("    Parent     1 Write tests\n"), "{out}");
+        assert!(out.contains("    Project    work\n"), "{out}");
+    }
+
+    #[test]
+    fn show_a_recurring_parent() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Standup every:week due:today"]);
+        ok(&mut s, &["add", "notes", "--parent", "1"]);
+        ok(&mut s, &["add", "agenda due:2026-10-08", "--parent", "1"]);
+        ok(&mut s, &["done", "2"]);
+        let out = shown(&mut s, "1");
+        insta::assert_snapshot!(out);
+        assert!(
+            out.contains("    Repeats    every week, from Oct 09\n"),
+            "{out}"
+        );
+        assert!(out.contains("    Subtasks   1/2 done\n"), "{out}");
+    }
+
+    #[test]
+    fn show_repeat_words() {
+        let (_tmp, mut s) = service();
+        for rule in ["day", "2w", "3m", "year", "weekday", "mon,thu"] {
+            ok(&mut s, &["add", &format!("t every:{rule} due:today")]);
+        }
+        let repeats = |s: &mut TaskService, id: &str| {
+            let out = shown(s, id);
+            let line = out.lines().find(|l| l.contains("Repeats")).unwrap();
+            line.trim().trim_start_matches("Repeats").trim().to_string()
+        };
+        let expected = [
+            "every day, from Oct 09",
+            "every 2 weeks, from Oct 09",
+            "every 3 months, from Oct 09",
+            "every year, from Oct 09",
+            "every weekday, from Oct 09",
+            "every mon, thu, from Oct 09",
+        ];
+        for (n, want) in expected.iter().enumerate() {
+            assert_eq!(repeats(&mut s, &(n + 1).to_string()), *want);
+        }
+    }
+
+    #[test]
+    fn show_a_done_task() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a due:2026-10-01"]);
+        ok(&mut s, &["done", "1"]);
+        let out = shown(&mut s, "1");
+        assert!(out.contains("    Status     done\n"), "{out}");
+        assert!(out.contains("    Completed  Oct 09 10:00\n"), "{out}");
+        // A done task's due date carries no "overdue".
+        assert!(out.contains("    Due        Oct 01\n"), "{out}");
+    }
+
+    #[test]
+    fn notes_show_control_characters_escaped() {
+        let (_tmp, mut s) = service();
+        ok(
+            &mut s,
+            &["add", "a", "--note", "tab\there\nnext \u{1b}[31mred"],
+        );
+        let out = shown(&mut s, "1");
+        assert!(
+            out.ends_with("\ntab\there\nnext \\u{1b}[31mred\n"),
+            "{out:?}"
+        );
+        assert!(!out.contains('\u{1b}'), "{out:?}");
+    }
+
+    #[test]
+    fn show_an_unknown_task() {
+        let (_tmp, mut s) = service();
+        let (result, out) = run(&mut s, &["show", "99"]);
+        assert_eq!(result.unwrap_err().exit_code(), 3);
+        assert_eq!(out, "");
     }
 }

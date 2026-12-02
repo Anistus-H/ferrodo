@@ -1,0 +1,14 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+1  Fix login bug
+    Status     open
+    Project    work
+    Tags       +backend
+    Priority   high
+    Due        Oct 04 (5 days overdue)
+    Created    Oct 09 10:00
+
+Repro on staging.
+See the ticket.

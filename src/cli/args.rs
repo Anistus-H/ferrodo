@@ -151,6 +151,13 @@ pub(crate) enum Command {
         filter: Vec<String>,
     },
 
+    /// Show one task in full: fields, subtasks and notes
+    Show {
+        /// The task ID, e.g. 12
+        #[arg(value_name = "ID", value_parser = parse_id)]
+        id: ShortId,
+    },
+
     /// Undo the last change
     Undo,
 }

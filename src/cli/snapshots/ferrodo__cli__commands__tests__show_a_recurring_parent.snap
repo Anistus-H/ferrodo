@@ -1,0 +1,12 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+1  Standup
+    Status     open
+    Due        Oct 09 (today)
+    Repeats    every week, from Oct 09
+    Subtasks   1/2 done
+      2 [x] notes
+      3 [ ] agenda  Oct 08
+    Created    Oct 09 10:00

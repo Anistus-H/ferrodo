@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use super::format;
 use super::table::{Cell, Line, Paint, Table};
-use crate::model::{ShortId, Task};
-use crate::service::{CompleteReport, DeleteReport, ReopenReport, ViewRow};
+use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
+use crate::service::{CompleteReport, DeleteReport, ReopenReport, TaskDetail, ViewRow};
 
 use super::commands::Output;
 
@@ -276,4 +277,151 @@ fn date_heading(date: Date, today: Date) -> String {
         text.push_str(" (tomorrow)");
     }
     text
+}
+
+/// The lines of `fdo show`: the ID and title, labeled fields (left out when
+/// empty), the subtasks, and the notes after a blank line.
+pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<String> {
+    let task = &detail.task;
+    let done = task.status.is_done();
+    let mut lines = vec![format!("{}  {}", task.short_id.get(), task.title)];
+    field(&mut lines, "Status", if done { "done" } else { "open" });
+    if let Some(project) = &task.project {
+        field(&mut lines, "Project", project.name.as_str());
+    }
+    if let Some(parent) = &detail.parent {
+        field(
+            &mut lines,
+            "Parent",
+            &format!("{} {}", parent.short_id.get(), parent.title),
+        );
+    }
+    if !task.tags.is_empty() {
+        field(&mut lines, "Tags", &format::tags(&task.tags));
+    }
+    if let Some(priority) = task.priority {
+        let name = match priority {
+            Priority::High => "high",
+            Priority::Med => "med",
+            Priority::Low => "low",
+        };
+        field(&mut lines, "Priority", name);
+    }
+    if let Some(due) = task.schedule.due() {
+        field(&mut lines, "Due", &due_in_detail(due, today, done));
+    }
+    if let Some(recurrence) = task.schedule.recurrence() {
+        let from = format::date(recurrence.anchor, today);
+        let words = repeat_words(recurrence.rule);
+        field(&mut lines, "Repeats", &format!("{words}, from {from}"));
+    }
+    if !detail.subtasks.is_empty() {
+        let finished = detail
+            .subtasks
+            .iter()
+            .filter(|s| s.status.is_done())
+            .count();
+        let summary = format!("{finished}/{} done", detail.subtasks.len());
+        field(&mut lines, "Subtasks", &summary);
+        for sub in &detail.subtasks {
+            let mark = if sub.status.is_done() { "[x]" } else { "[ ]" };
+            let due = sub
+                .schedule
+                .due()
+                .map(|due| format!("  {}", format::due(due, today).0))
+                .unwrap_or_default();
+            lines.push(format!(
+                "      {} {mark} {}{due}",
+                sub.short_id.get(),
+                sub.title
+            ));
+        }
+    }
+    field(&mut lines, "Created", &time(task.created_at, today, tz));
+    if let Some(at) = task.status.completed_at() {
+        field(&mut lines, "Completed", &time(at, today, tz));
+    }
+    if let Some(notes) = &task.notes {
+        lines.push(String::new());
+        lines.extend(escape_controls(notes).lines().map(str::to_string));
+    }
+    lines
+}
+
+/// One `fdo show` field: `    Status     open`.
+fn field(lines: &mut Vec<String>, label: &str, value: &str) {
+    lines.push(format!("    {label:<10} {value}"));
+}
+
+/// `Oct 04 (5 days overdue)`, `(today)`, `(tomorrow)`, `(in 3 days)`; just
+/// the date for a done task.
+fn due_in_detail(due: Date, today: Date, done: bool) -> String {
+    let date = format::date(due, today);
+    if done {
+        return date;
+    }
+    let days = (due - today).get_days();
+    let when = match days {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        -1 => "1 day overdue".to_string(),
+        n if n < 0 => format!("{} days overdue", -n),
+        n => format!("in {n} days"),
+    };
+    format!("{date} ({when})")
+}
+
+/// `every day`, `every 2 weeks`, `every weekday`, `every mon, thu`.
+fn repeat_words(rule: RecurRule) -> String {
+    match rule {
+        RecurRule::Every(interval) => {
+            let unit = match interval.unit() {
+                Unit::Day => "day",
+                Unit::Week => "week",
+                Unit::Month => "month",
+                Unit::Year => "year",
+            };
+            match interval.count() {
+                1 => format!("every {unit}"),
+                n => format!("every {n} {unit}s"),
+            }
+        }
+        RecurRule::On(days) if days == WeekdaySet::WEEKDAYS => "every weekday".to_string(),
+        RecurRule::On(_) => format!("every {}", rule.to_string().replace(',', ", ")),
+    }
+}
+
+/// A timestamp in `tz`: `Oct 09 10:00` (with the year when not this year).
+fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone) -> String {
+    let local = at.to_zoned_datetime(tz.clone());
+    format!(
+        "{} {}",
+        format::date(local.date(), today),
+        local.strftime("%H:%M")
+    )
+}
+
+/// Notes as written, except control and invisible formatting characters
+/// (other than newline and tab), shown as `\u{1b}` so they can't move the
+/// cursor, recolor the terminal or hide text.
+fn escape_controls(text: &str) -> String {
+    let hidden = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{2060}' | '\u{FEFF}'
+            )
+    };
+    text.chars()
+        .map(|c| {
+            if hidden(c) {
+                format!("\\u{{{:x}}}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
