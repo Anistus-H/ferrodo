@@ -6,11 +6,14 @@
 
 use std::collections::HashSet;
 
-use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::{Span, Timestamp};
 
-use super::TaskService;
+use super::{TaskService, ensure_tag};
+use crate::clock::Moment;
 use crate::error::{Error, Result};
-use crate::model::{ShortId, Status, Task, TaskId};
+use crate::model::{Schedule, ShortId, Status, Task, TaskId};
+use crate::recur::next_due;
 use crate::store::Writer;
 
 /// What [`TaskService::complete`] did.
@@ -25,6 +28,24 @@ pub struct CompleteReport {
     pub parents_completed: Vec<ShortId>,
     /// Requested tasks that were already done; left as they are.
     pub already_done: Vec<ShortId>,
+    /// The next instance of each recurring task completed (§9.3), in the
+    /// order they were created.
+    pub next: Vec<NextInstance>,
+    /// Recurring tasks completed with no date left in their series (it
+    /// would be after 9999-12-31); nothing was created for them.
+    pub series_ended: Vec<ShortId>,
+}
+
+/// The task created when a recurring task was completed, for the message
+/// `completed 12; next: 31 due 2026-10-13`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextInstance {
+    /// The recurring task that was completed.
+    pub completed: ShortId,
+    /// Its next instance.
+    pub next: ShortId,
+    /// When the next instance is due.
+    pub due: Date,
 }
 
 impl TaskService {
@@ -75,10 +96,16 @@ impl TaskService {
                 extra.extend(blocking);
             }
 
+            // Recurring tasks as they were before completing, to spawn
+            // their next instances once everything else is done.
+            let mut recurring = Vec::new();
             let mut parents = Vec::new();
             for task in open {
                 report.completed.push(task.short_id);
                 parents.extend(task.parent);
+                if task.schedule.recurrence().is_some() {
+                    recurring.push(task.clone());
+                }
                 mark_done(w, task, moment.now)?;
             }
             for sub in extra {
@@ -90,8 +117,17 @@ impl TaskService {
                 for parent in parents.into_iter().filter(|id| seen.insert(*id)) {
                     if let Some(parent) = completable_parent(w, parent)? {
                         report.parents_completed.push(parent.short_id);
+                        if parent.schedule.recurrence().is_some() {
+                            recurring.push(parent.clone());
+                        }
                         mark_done(w, parent, moment.now)?;
                     }
+                }
+            }
+            for task in &recurring {
+                match spawn_next(w, task, moment)? {
+                    Some(next) => report.next.push(next),
+                    None => report.series_ended.push(task.short_id),
                 }
             }
             if !report.completed.is_empty() {
@@ -175,6 +211,88 @@ pub(super) fn load(w: &Writer<'_>, ids: &[ShortId]) -> Result<Vec<Task>> {
     Ok(tasks)
 }
 
+/// Creates the next instance of the recurring task `done` (as it was before
+/// it was completed): the first date of its series after both its due date
+/// and today (§9.3). `None` if the series has no date left before
+/// 9999-12-31, or if `done` does not recur.
+fn spawn_next(w: &mut Writer<'_>, done: &Task, moment: Moment) -> Result<Option<NextInstance>> {
+    let Schedule::Recurring { due, recurrence } = done.schedule else {
+        return Ok(None);
+    };
+    let Some(next_due) = next_due(recurrence, due, moment.today) else {
+        return Ok(None);
+    };
+    // A tag row may have been removed since; links need a live tag.
+    for tag in &done.tags {
+        ensure_tag(w, tag, moment.now)?;
+    }
+    let next = Task {
+        id: TaskId::generate(moment.now),
+        short_id: w.next_short_id()?,
+        title: done.title.clone(),
+        notes: done.notes.clone(),
+        status: Status::Open,
+        priority: done.priority,
+        schedule: Schedule::Recurring {
+            due: next_due,
+            recurrence,
+        },
+        project: done.project.clone(),
+        tags: done.tags.clone(),
+        parent: None,
+        created_at: moment.now,
+        updated_at: moment.now,
+        deleted_at: None,
+    };
+    w.insert_task(&next)?;
+    copy_subtasks(w, done, &next, next_due - due, moment)?;
+    Ok(Some(NextInstance {
+        completed: done.short_id,
+        next: next.short_id,
+        due: next_due,
+    }))
+}
+
+/// Copies every live subtask of `done` under `next` as an open subtask
+/// (§9.3), oldest first, each due date moved by `shift` like the parent's.
+fn copy_subtasks(
+    w: &mut Writer<'_>,
+    done: &Task,
+    next: &Task,
+    shift: Span,
+    moment: Moment,
+) -> Result<()> {
+    for sub in w.reader().subtasks(done.id)? {
+        for tag in &sub.tags {
+            ensure_tag(w, tag, moment.now)?;
+        }
+        // A subtask never recurs (I5); a due date moved past 9999-12-31 is
+        // dropped rather than blocking the completion.
+        let schedule = sub
+            .schedule
+            .due()
+            .and_then(|due| due.checked_add(shift).ok())
+            .map_or(Schedule::Unscheduled, Schedule::Due);
+        let copy = Task {
+            id: TaskId::generate(moment.now),
+            short_id: w.next_short_id()?,
+            title: sub.title,
+            notes: sub.notes,
+            status: Status::Open,
+            priority: sub.priority,
+            schedule,
+            project: next.project.clone(), // I3
+            tags: sub.tags,
+            parent: Some(next.id),
+            created_at: moment.now,
+            updated_at: moment.now,
+            deleted_at: None,
+        };
+        w.insert_task(&copy)?;
+    }
+    Ok(())
+}
+
 /// The parent, if it is live, still open and all its live subtasks are done.
 fn completable_parent(w: &Writer<'_>, id: TaskId) -> Result<Option<Task>> {
     let reader = w.reader();
@@ -212,9 +330,10 @@ pub(super) fn joined(ids: &[ShortId]) -> String {
 mod tests {
     use super::*;
     use crate::Error;
+    use crate::model::{Priority, Recurrence};
     use crate::model::{ShortId, Status};
-    use crate::service::Settings;
     use crate::service::test_support::*;
+    use crate::service::{AddOptions, Settings};
 
     fn ids(list: &[u64]) -> Vec<ShortId> {
         list.iter().map(|&n| ShortId::new(n).unwrap()).collect()
@@ -406,13 +525,299 @@ mod tests {
         }
     }
 
+    // ---- recurring tasks -------------------------------------------------
+
+    fn instance(completed: u64, next: u64, due: &str) -> NextInstance {
+        NextInstance {
+            completed: ShortId::new(completed).unwrap(),
+            next: ShortId::new(next).unwrap(),
+            due: d(due),
+        }
+    }
+
+    /// The due date and recurrence of a recurring task.
+    fn recurring(service: &mut TaskService, id: u64) -> (Date, Recurrence) {
+        match by_short_id(service, id).unwrap().schedule {
+            Schedule::Recurring { due, recurrence } => (due, recurrence),
+            other => panic!("task {id} does not recur: {other:?}"),
+        }
+    }
+
+    fn complete_one(service: &mut TaskService, id: u64) -> CompleteReport {
+        service.complete(&ids(&[id]), false).unwrap()
+    }
+
     #[test]
-    fn a_recurring_task_just_completes_for_now() {
+    fn spawns_the_next_instance() {
         let (_tmp, mut service) = service();
-        add(&mut service, "Standup every:week");
-        service.complete(&ids(&[1]), false).unwrap();
+        let options = AddOptions {
+            notes: Some("agenda".to_string()),
+            ..AddOptions::default()
+        };
+        let old = service
+            .add(
+                "Standup @work +daily p:h every:week due:2026-10-09",
+                options,
+            )
+            .unwrap();
+        let report = complete_one(&mut service, 1);
+        assert_eq!(report.next, vec![instance(1, 2, "2026-10-16")]);
+        assert_eq!(report.series_ended, ids(&[]));
+        let new = by_short_id(&mut service, 2).unwrap();
+        assert_ne!(new.id, old.id);
+        assert_eq!(
+            (
+                &new.title,
+                &new.notes,
+                &new.project,
+                &new.tags,
+                new.priority
+            ),
+            (
+                &old.title,
+                &old.notes,
+                &old.project,
+                &old.tags,
+                old.priority
+            )
+        );
+        let (due, recurrence) = recurring(&mut service, 2);
+        assert_eq!(due, d("2026-10-16"));
+        assert_eq!(recurrence, old.schedule.recurrence().copied().unwrap());
+        assert_eq!(recurrence.anchor, d("2026-10-09"));
+        assert_eq!(new.status, Status::Open);
+        assert_eq!(new.parent, None);
+        assert_eq!((new.created_at, new.updated_at), (now(), now()));
         assert!(is_done(&mut service, 1));
+    }
+
+    #[test]
+    fn late_skips_missed_dates() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:day due:2026-10-01");
+        assert_eq!(
+            complete_one(&mut service, 1).next,
+            vec![instance(1, 2, "2026-10-10")]
+        );
+    }
+
+    #[test]
+    fn early_goes_one_period() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:week due:2026-10-20");
+        assert_eq!(
+            complete_one(&mut service, 1).next,
+            vec![instance(1, 2, "2026-10-27")]
+        );
+    }
+
+    #[test]
+    fn the_anchor_carries_over() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:month due:2026-01-31");
+        assert_eq!(
+            complete_one(&mut service, 1).next,
+            vec![instance(1, 2, "2026-10-31")]
+        );
+        assert_eq!(recurring(&mut service, 2).1.anchor, d("2026-01-31"));
+        assert_eq!(
+            complete_one(&mut service, 2).next,
+            vec![instance(2, 3, "2026-11-30")]
+        );
+    }
+
+    #[test]
+    fn several_in_one_call() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:day due:today");
+        add(&mut service, "b");
+        add(&mut service, "c every:week due:today");
+        let report = service.complete(&ids(&[3, 2, 1]), false).unwrap();
+        assert_eq!(report.completed, ids(&[3, 2, 1]));
+        assert_eq!(
+            report.next,
+            vec![instance(3, 4, "2026-10-16"), instance(1, 5, "2026-10-10")]
+        );
+    }
+
+    #[test]
+    fn one_spawn_per_task() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:week due:today");
+        let report = service.complete(&ids(&[1, 1]), false).unwrap();
+        assert_eq!(report.next, vec![instance(1, 2, "2026-10-16")]);
+        assert_eq!(by_short_id(&mut service, 3), None);
+    }
+
+    #[test]
+    fn already_done_spawns_nothing() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:week due:today");
+        complete_one(&mut service, 1);
+        let report = complete_one(&mut service, 1);
+        assert_eq!(report.next, vec![]);
+        assert_eq!(report.already_done, ids(&[1]));
+        assert_eq!(by_short_id(&mut service, 3), None);
+    }
+
+    #[test]
+    fn the_series_can_end() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:year due:9999-06-01");
+        let report = complete_one(&mut service, 1);
+        assert_eq!(report.series_ended, ids(&[1]));
+        assert_eq!(report.next, vec![]);
         assert_eq!(by_short_id(&mut service, 2), None);
+        assert!(is_done(&mut service, 1));
+    }
+
+    #[test]
+    fn undo_removes_the_instance() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:week due:today");
+        complete_one(&mut service, 1);
+        assert_eq!(service.undo().unwrap().as_deref(), Some("complete 1"));
+        assert!(!is_done(&mut service, 1));
+        assert_eq!(by_short_id(&mut service, 2), None);
+        assert_eq!(add(&mut service, "x").short_id.get(), 3);
+    }
+
+    #[test]
+    fn reopen_keeps_the_instance() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a every:week due:today");
+        complete_one(&mut service, 1);
+        service.reopen(&ids(&[1])).unwrap();
+        assert!(!is_done(&mut service, 2));
+        assert_eq!(
+            complete_one(&mut service, 1).next,
+            vec![instance(1, 3, "2026-10-16")]
+        );
+    }
+
+    // ---- subtasks of a recurring parent -------------------------------------
+
+    /// The live subtasks of task `id`, oldest first, as short IDs.
+    fn kids(service: &mut TaskService, id: u64) -> Vec<Task> {
+        let parent = by_short_id(service, id).unwrap();
+        service.store.read(|r| r.subtasks(parent.id)).unwrap()
+    }
+
+    fn short_ids(tasks: &[Task]) -> Vec<u64> {
+        tasks.iter().map(|t| t.short_id.get()).collect()
+    }
+
+    /// 1 "Weekly report" @work, weekly from 2026-10-09, with subtasks
+    /// 2 (due 10-08, +data, p:l), 3 (no due date) and 4 (deleted).
+    fn weekly_report(service: &mut TaskService) {
+        add(service, "Weekly report @work every:week due:2026-10-09");
+        add_under(service, "collect numbers due:2026-10-08 +data p:l", 1).unwrap();
+        add_under(service, "write it", 1).unwrap();
+        add_under(service, "old", 1).unwrap();
+        service.delete(&ids(&[4]), false).unwrap();
+    }
+
+    #[test]
+    fn subtasks_are_copied_open() {
+        let (_tmp, mut service) = service();
+        weekly_report(&mut service);
+        let report = service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(report.next, vec![instance(1, 5, "2026-10-16")]);
+        let next = by_short_id(&mut service, 5).unwrap();
+        let copies = kids(&mut service, 5);
+        assert_eq!(short_ids(&copies), [6, 7]);
+        let (collect, write) = (&copies[0], &copies[1]);
+        assert_eq!(collect.title.as_str(), "collect numbers");
+        assert_eq!(collect.schedule, Schedule::Due(d("2026-10-15")));
+        assert_eq!(collect.tags, by_short_id(&mut service, 2).unwrap().tags);
+        assert_eq!(collect.priority, Some(Priority::Low));
+        assert_eq!(write.schedule, Schedule::Unscheduled);
+        for copy in &copies {
+            assert_eq!(copy.status, Status::Open);
+            assert_eq!(copy.parent, Some(next.id)); // I1: 5 is top-level
+            assert_eq!(copy.project, next.project); // I3
+            assert_eq!(copy.schedule.recurrence(), None); // I5
+            assert_eq!((copy.created_at, copy.updated_at), (now(), now()));
+        }
+        assert_eq!(next.parent, None);
+        assert_eq!(by_short_id(&mut service, 8), None); // 4 was not copied
+        assert!(is_done(&mut service, 2) && is_done(&mut service, 3));
+    }
+
+    #[test]
+    fn done_subtasks_are_copied_open() {
+        let (_tmp, mut service) = service();
+        weekly_report(&mut service);
+        service.complete(&ids(&[2, 3]), false).unwrap();
+        service.complete(&ids(&[1]), false).unwrap();
+        let copies = kids(&mut service, 5);
+        assert_eq!(short_ids(&copies), [6, 7]);
+        assert!(copies.iter().all(|t| t.status == Status::Open));
+    }
+
+    #[test]
+    fn the_due_date_moves_with_the_parent() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "p every:month due:2026-01-31");
+        add_under(&mut service, "s due:2026-01-30", 1).unwrap();
+        let report = service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(report.next, vec![instance(1, 3, "2026-10-31")]);
+        let copy = by_short_id(&mut service, 4).unwrap();
+        assert_eq!(copy.schedule, Schedule::Due(d("2026-10-30")));
+    }
+
+    #[test]
+    fn a_listed_subtask_is_copied_once() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "p every:week due:today");
+        add_under(&mut service, "s", 1).unwrap();
+        let report = service.complete(&ids(&[2, 1]), false).unwrap();
+        assert_eq!(report.next, vec![instance(1, 3, "2026-10-16")]);
+        assert_eq!(short_ids(&kids(&mut service, 3)), [4]);
+        assert_eq!(by_short_id(&mut service, 5), None);
+    }
+
+    #[test]
+    fn an_auto_completed_parent_spawns() {
+        let settings = Settings {
+            auto_complete_parent: true,
+            ..Settings::default()
+        };
+        let (_tmp, mut service) = service_with(settings);
+        add(&mut service, "R every:week due:today");
+        add_under(&mut service, "s", 1).unwrap();
+        let report = service.complete(&ids(&[2]), false).unwrap();
+        assert_eq!(report.parents_completed, ids(&[1]));
+        assert_eq!(report.next, vec![instance(1, 3, "2026-10-16")]);
+        let copies = kids(&mut service, 3);
+        assert_eq!(short_ids(&copies), [4]);
+        assert_eq!(copies[0].title.as_str(), "s");
+        assert_eq!(copies[0].status, Status::Open);
+    }
+
+    #[test]
+    fn a_moved_due_date_past_9999_is_dropped() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "p every:year due:9998-06-01");
+        add_under(&mut service, "s due:9999-12-30", 1).unwrap();
+        let report = service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(report.next, vec![instance(1, 3, "9999-06-01")]);
+        let copy = by_short_id(&mut service, 4).unwrap();
+        assert_eq!(copy.schedule, Schedule::Unscheduled);
+    }
+
+    #[test]
+    fn undo_removes_the_copies() {
+        let (_tmp, mut service) = service();
+        weekly_report(&mut service);
+        service.complete(&ids(&[1]), true).unwrap();
+        assert_eq!(service.undo().unwrap().as_deref(), Some("complete 1"));
+        for id in 5..=7 {
+            assert_eq!(by_short_id(&mut service, id), None, "{id}");
+        }
+        for id in 1..=3 {
+            assert!(!is_done(&mut service, id), "{id}");
+        }
     }
 
     // ---- reopen ----------------------------------------------------------
