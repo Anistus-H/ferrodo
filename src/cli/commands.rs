@@ -15,7 +15,7 @@ use crate::service::{AddOptions, TaskService};
 /// # Errors
 ///
 /// Whatever the service returns, and [`Error::Io`](crate::Error::Io) if
-/// `out` cannot be written.
+/// `out` cannot be written (a closed pipe is not an error).
 pub(crate) fn execute(
     command: Command,
     service: &mut TaskService,
@@ -38,13 +38,27 @@ pub(crate) fn execute(
     if quiet {
         return Ok(());
     }
-    for line in lines {
-        writeln!(out, "{line}").map_err(|source| Error::Io {
-            context: "cannot write the output".to_string(),
+    print(out, &lines)
+}
+
+/// Writes the message lines of a command whose change is already saved.
+///
+/// A closed pipe (`fdo done 4 | head -0`) is not a failure: the reader just
+/// stopped listening. Any other write error is reported, saying that the
+/// change was saved, so nobody retries it and makes a duplicate.
+fn print(out: &mut impl Write, lines: &[String]) -> Result<()> {
+    let written = lines
+        .iter()
+        .try_for_each(|line| writeln!(out, "{line}"))
+        .and_then(|()| out.flush());
+    match written {
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(source) => Err(Error::Io {
+            context: "the change was saved, but its output could not be written".to_string(),
             source,
-        })?;
+        }),
+        Ok(()) => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -290,5 +304,49 @@ mod tests {
         for command in ["done", "reopen", "delete"] {
             assert!(!parses(&[command]), "{command}");
         }
+    }
+
+    // ---- output that cannot be written -------------------------------------
+
+    /// A writer that always fails with `kind`.
+    struct Failing(std::io::ErrorKind);
+
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    fn run_into(service: &mut TaskService, args: &[&str], out: &mut impl Write) -> Result<()> {
+        let cli = Cli::try_parse_from(std::iter::once("fdo").chain(args.iter().copied())).unwrap();
+        execute(cli.command.unwrap(), service, cli.quiet, out)
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error() {
+        // `fdo add x | head -c0`: the task is added and that is a success.
+        let (_tmp, mut s) = service();
+        let mut out = Failing(std::io::ErrorKind::BrokenPipe);
+        run_into(&mut s, &["add", "x"], &mut out).unwrap();
+        assert!(by_short_id(&mut s, 1).is_some());
+    }
+
+    #[test]
+    fn other_write_errors_say_the_change_was_saved() {
+        // `fdo add x > /dev/full`: still an error, but not "nothing happened".
+        let (_tmp, mut s) = service();
+        let mut out = Failing(std::io::ErrorKind::StorageFull);
+        let err = run_into(&mut s, &["add", "x"], &mut out).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(
+            err.report()
+                .starts_with("error: the change was saved, but its output could not be written: "),
+            "{}",
+            err.report()
+        );
+        assert!(by_short_id(&mut s, 1).is_some());
     }
 }
