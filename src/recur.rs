@@ -293,6 +293,12 @@ mod tests {
     }
 
     #[test]
+    fn a_due_date_before_the_anchor_with_weekdays() {
+        let rec = on(&[Monday, Thursday], "2026-10-07");
+        assert_eq!(next(rec, "2026-10-01", "2026-10-01"), Some(d("2026-10-08")));
+    }
+
+    #[test]
     fn weekday_three_weeks_late() {
         let rec = weekdays("2026-10-05");
         assert_eq!(next(rec, "2026-10-09", "2026-10-31"), Some(d("2026-11-02")));

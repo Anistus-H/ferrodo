@@ -21,7 +21,7 @@ mod delete;
 mod edit;
 mod views;
 
-pub use complete::{CompleteReport, ReopenReport};
+pub use complete::{CompleteReport, NextInstance, ReopenReport};
 pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
 pub use views::{View, ViewRow};
