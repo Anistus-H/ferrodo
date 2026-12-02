@@ -16,7 +16,7 @@
 use jiff::ToSpan;
 use jiff::civil::Date;
 
-use crate::model::{Interval, RecurRule, Recurrence, Unit};
+use crate::model::{Interval, RecurRule, Recurrence, Unit, WeekdaySet};
 
 /// The first date of the series that is later than both `due` (the
 /// occurrence just completed) and `today`, so missed occurrences are
@@ -27,8 +27,17 @@ pub fn next_due(recurrence: Recurrence, due: Date, today: Date) -> Option<Date> 
     let after = due.max(today);
     match recurrence.rule {
         RecurRule::Every(interval) => next_by_interval(recurrence.anchor, interval, after),
-        RecurRule::On(_) => None,
+        RecurRule::On(days) => next_on_days(recurrence.anchor, days, after),
     }
+}
+
+/// The first date on or after the anchor, and later than `after`, whose
+/// weekday is in the set: always within the next seven days.
+fn next_on_days(anchor: Date, days: WeekdaySet, after: Date) -> Option<Date> {
+    let start = anchor.max(after.tomorrow().ok()?);
+    (0..7_i64)
+        .map_while(|n| start.checked_add(n.days()).ok())
+        .find(|date| days.contains(date.weekday()))
 }
 
 /// The first date of an interval series that is later than `after`.
@@ -70,7 +79,10 @@ fn next_by_months(anchor: Date, step: i64, after: Date) -> Option<Date> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Interval, RecurRule, Unit};
+    use jiff::civil::Weekday::{
+        self, Friday, Monday, Saturday, Sunday, Thursday, Tuesday, Wednesday,
+    };
+    use proptest::prelude::*;
 
     fn d(s: &str) -> Date {
         s.parse().unwrap()
@@ -79,6 +91,20 @@ mod tests {
     fn every(count: u16, unit: Unit, anchor: &str) -> Recurrence {
         Recurrence {
             rule: RecurRule::Every(Interval::new(count, unit).unwrap()),
+            anchor: d(anchor),
+        }
+    }
+
+    fn on(days: &[Weekday], anchor: &str) -> Recurrence {
+        Recurrence {
+            rule: RecurRule::On(WeekdaySet::from_days(days.iter().copied()).unwrap()),
+            anchor: d(anchor),
+        }
+    }
+
+    fn weekdays(anchor: &str) -> Recurrence {
+        Recurrence {
+            rule: RecurRule::On(WeekdaySet::WEEKDAYS),
             anchor: d(anchor),
         }
     }
@@ -206,10 +232,109 @@ mod tests {
         for (rec, due) in cases {
             assert_eq!(next(rec, due, due), None, "{rec:?}");
         }
+        // 9999-12-31 is a Friday: no weekday comes after it.
+        assert_eq!(
+            next(weekdays("9999-12-01"), "9999-12-31", "9999-12-31"),
+            None
+        );
+        assert_eq!(
+            next(on(&[Sunday], "9999-12-01"), "9999-12-27", "9999-12-27"),
+            None
+        );
         let long = every(999, Unit::Day, "2026-10-09");
         assert_eq!(
             next(long, "2026-10-09", "2026-10-09"),
             Some(d("2029-07-04"))
         );
+    }
+
+    #[test]
+    fn weekday_skips_the_weekend() {
+        let rec = weekdays("2026-10-05");
+        assert_eq!(next(rec, "2026-10-09", "2026-10-09"), Some(d("2026-10-12")));
+        assert_eq!(next(rec, "2026-10-08", "2026-10-07"), Some(d("2026-10-09")));
+    }
+
+    #[test]
+    fn mon_thu() {
+        let rec = on(&[Monday, Thursday], "2026-10-05");
+        assert_eq!(next(rec, "2026-10-12", "2026-10-12"), Some(d("2026-10-15")));
+        assert_eq!(next(rec, "2026-10-15", "2026-10-15"), Some(d("2026-10-19")));
+    }
+
+    #[test]
+    fn an_anchor_not_in_the_set() {
+        // A Wednesday anchor for a Monday/Thursday task.
+        let rec = on(&[Monday, Thursday], "2026-10-07");
+        assert_eq!(next(rec, "2026-10-07", "2026-10-06"), Some(d("2026-10-08")));
+    }
+
+    #[test]
+    fn weekday_three_weeks_late() {
+        let rec = weekdays("2026-10-05");
+        assert_eq!(next(rec, "2026-10-09", "2026-10-31"), Some(d("2026-11-02")));
+    }
+
+    /// The obvious, slow answer: walk the series from the anchor.
+    fn stepped(recurrence: Recurrence, due: Date, today: Date) -> Option<Date> {
+        let after = due.max(today);
+        let anchor = recurrence.anchor;
+        match recurrence.rule {
+            RecurRule::Every(interval) => {
+                let n = i64::from(interval.count());
+                (0_i64..)
+                    .map(|k| match interval.unit() {
+                        Unit::Day => anchor.checked_add((k * n).days()),
+                        Unit::Week => anchor.checked_add((k * n * 7).days()),
+                        Unit::Month => anchor.checked_add((k * n).months()),
+                        Unit::Year => anchor.checked_add((k * n * 12).months()),
+                    })
+                    .map_while(Result::ok)
+                    .find(|date| *date > after)
+            }
+            RecurRule::On(days) => std::iter::successors(Some(anchor), |date| date.tomorrow().ok())
+                .find(|date| *date > after && days.contains(date.weekday())),
+        }
+    }
+
+    fn rules() -> impl Strategy<Value = RecurRule> {
+        let unit = prop_oneof![
+            Just(Unit::Day),
+            Just(Unit::Week),
+            Just(Unit::Month),
+            Just(Unit::Year),
+        ];
+        let all = [
+            Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday,
+        ];
+        prop_oneof![
+            (1_u16..=40, unit).prop_map(|(n, u)| RecurRule::Every(Interval::new(n, u).unwrap())),
+            (1_u8..=127).prop_map(move |bits| {
+                let days = (0..7).filter(|i| bits & (1 << i) != 0).map(|i| all[i]);
+                RecurRule::On(WeekdaySet::from_days(days).unwrap())
+            }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn matches_stepping_from_the_anchor(
+            rule in rules(),
+            anchor in 0_i64..=36_889,
+            due in 0_i64..=800,
+            today in -30_i64..=1200,
+        ) {
+            let anchor = d("2000-01-01").checked_add(anchor.days()).unwrap();
+            let recurrence = Recurrence { rule, anchor };
+            let due = anchor.checked_add(due.days()).unwrap();
+            let today = anchor.checked_add(today.days()).unwrap();
+            prop_assert_eq!(
+                next_due(recurrence, due, today),
+                stepped(recurrence, due, today),
+                "{:?} due {} today {}", recurrence, due, today
+            );
+        }
     }
 }
