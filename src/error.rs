@@ -79,6 +79,11 @@ pub enum Error {
     #[error("the database is busy")]
     DatabaseBusy,
 
+    /// No `--db` or `FERRODO_DB` was given and there is no home directory to
+    /// put the database in.
+    #[error("cannot find a data directory for the database")]
+    NoDataDir,
+
     /// A stored value cannot be read, for example a due date that is not a
     /// date. Only possible if the file was edited by another tool.
     #[error("invalid {column} in {table} row {}", shown(.key))]
@@ -185,6 +190,7 @@ impl Error {
             | Self::SchemaTooNew { .. }
             | Self::NotFerrodoDatabase { .. }
             | Self::DatabaseBusy
+            | Self::NoDataDir
             | Self::BadRow { .. } => 1,
             Self::InvalidToken { .. }
             | Self::EmptyTitle
@@ -208,6 +214,7 @@ impl Error {
             Self::NotAllowed { hint, .. } => *hint,
             Self::MultipleTokens { .. } => Some("keep only one"),
             Self::DatabaseBusy => Some("another fdo is writing; try again"),
+            Self::NoDataDir => Some("use --db or set FERRODO_DB"),
             Self::BadRow { .. } => Some("the database was changed outside fdo"),
             Self::UnexpectedWord { .. } => Some("use --title to rename"),
             Self::SchemaTooNew { .. } => Some("upgrade fdo"),
@@ -610,6 +617,15 @@ mod tests {
         assert_eq!(
             Error::TaskNotFound { id: 7 }.report(),
             "error: task 7 not found"
+        );
+    }
+
+    #[test]
+    fn no_data_dir_says_how_to_choose_a_path() {
+        assert_eq!(Error::NoDataDir.exit_code(), 1);
+        assert_eq!(
+            Error::NoDataDir.report(),
+            "error: cannot find a data directory for the database\nhint: use --db or set FERRODO_DB"
         );
     }
 }

@@ -15,8 +15,9 @@ use crate::store::Writer;
 pub struct DeleteReport {
     /// The requested tasks, now deleted, in the order asked for.
     pub deleted: Vec<ShortId>,
-    /// Subtasks deleted along with their parent (`force`).
-    pub subtasks_deleted: Vec<ShortId>,
+    /// Subtasks deleted along with their parent (`force`), as
+    /// `(parent, subtask)`: parents in request order, subtasks oldest first.
+    pub subtasks_deleted: Vec<(ShortId, ShortId)>,
 }
 
 impl TaskService {
@@ -58,7 +59,7 @@ impl TaskService {
                         hint: "use --force to delete them too",
                     });
                 }
-                extra.extend(blocking);
+                extra.extend(blocking.into_iter().map(|sub| (task.short_id, sub)));
             }
 
             let mut report = DeleteReport::default();
@@ -66,8 +67,8 @@ impl TaskService {
                 report.deleted.push(task.short_id);
                 mark_deleted(w, task, moment.now)?;
             }
-            for sub in extra {
-                report.subtasks_deleted.push(sub.short_id);
+            for (parent, sub) in extra {
+                report.subtasks_deleted.push((parent, sub.short_id));
                 mark_deleted(w, sub, moment.now)?;
             }
             w.set_description(format!("delete {}", joined(&report.deleted)));
@@ -90,6 +91,12 @@ mod tests {
 
     fn ids(list: &[u64]) -> Vec<ShortId> {
         list.iter().map(|&n| ShortId::new(n).unwrap()).collect()
+    }
+
+    fn pairs(list: &[(u64, u64)]) -> Vec<(ShortId, ShortId)> {
+        list.iter()
+            .map(|&(a, b)| (ShortId::new(a).unwrap(), ShortId::new(b).unwrap()))
+            .collect()
     }
 
     fn is_live(service: &mut TaskService, id: u64) -> bool {
@@ -156,7 +163,7 @@ mod tests {
 
         let report = service.delete(&ids(&[1]), true).unwrap();
         assert_eq!(report.deleted, ids(&[1]));
-        assert_eq!(report.subtasks_deleted, ids(&[2, 3]));
+        assert_eq!(report.subtasks_deleted, pairs(&[(1, 2), (1, 3)]));
         assert!((1..=3).all(|id| !is_live(&mut service, id)));
     }
 
@@ -175,7 +182,7 @@ mod tests {
         family(&mut service);
         let report = service.delete(&ids(&[2, 3, 1]), false).unwrap();
         assert_eq!(report.deleted, ids(&[2, 3, 1]));
-        assert_eq!(report.subtasks_deleted, ids(&[]));
+        assert_eq!(report.subtasks_deleted, pairs(&[]));
     }
 
     #[test]
@@ -223,5 +230,17 @@ mod tests {
         assert_eq!(service.undo().unwrap().as_deref(), Some("delete 1"));
         assert!((1..=3).all(|id| is_live(&mut service, id)));
         assert!(by_short_id(&mut service, 3).unwrap().status.is_done());
+    }
+
+    #[test]
+    fn forced_subtasks_name_their_parent() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "First");
+        add_under(&mut service, "a", 1).unwrap();
+        add_under(&mut service, "b", 1).unwrap();
+        add(&mut service, "Second");
+        add_under(&mut service, "c", 4).unwrap();
+        let report = service.delete(&ids(&[4, 1]), true).unwrap();
+        assert_eq!(report.subtasks_deleted, pairs(&[(4, 5), (1, 2), (1, 3)]));
     }
 }

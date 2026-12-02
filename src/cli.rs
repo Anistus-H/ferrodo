@@ -1,0 +1,148 @@
+//! The `fdo` command line: finds the database and the clock, then runs one
+//! command through the service.
+
+mod args;
+mod commands;
+mod output;
+
+use std::ffi::OsString;
+use std::io::{self, IsTerminal};
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+
+use crate::clock;
+use crate::error::{Error, Result};
+use crate::service::{Settings, TaskService};
+use crate::store::Store;
+use args::Cli;
+
+/// Runs `fdo` with the process's arguments and environment. Argument errors
+/// and `--help` / `--version` are handled by clap, which exits by itself.
+///
+/// # Errors
+///
+/// Any error of the command; the caller prints it and exits with its code.
+pub fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let Some(command) = cli.command else {
+        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        return Err(Error::NotAllowed {
+            reason: if terminal {
+                "the TUI is not available yet"
+            } else {
+                "the TUI needs a terminal"
+            }
+            .to_string(),
+            hint: Some("see 'fdo --help'"),
+        });
+    };
+    let path = db_path(cli.db, std::env::var_os(DB_VAR))?;
+    let clock = clock::from_env()?;
+    if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
+        let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+        if let Some(warning) = wsl_warning(&osrelease, &absolute) {
+            eprintln!("{warning}");
+        }
+    }
+    let store = Store::open(&path)?;
+    let mut service = TaskService::new(store, clock, Settings::default());
+    commands::execute(command, &mut service, cli.quiet, &mut io::stdout().lock())
+}
+
+/// The base directory for user data (XDG Base Directory spec): an absolute
+/// `XDG_DATA_HOME`, else `$HOME/.local/share`; `None` without an absolute
+/// home. Done by hand instead of with the `directories` crate: ferrodo is
+/// Linux-only, and that crate pulls in an MPL-2.0 dependency.
+fn data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute(xdg_data_home).or_else(|| absolute(home).map(|home| home.join(".local/share")))
+}
+
+/// The variable that sets the database path when `--db` is not given.
+const DB_VAR: &str = "FERRODO_DB";
+
+/// The database path: `--db`, else `FERRODO_DB` (an empty value counts as
+/// unset, like `FERRODO_NOW`), else `<data dir>/ferrodo/ferrodo.db`
+/// (`~/.local/share/ferrodo/ferrodo.db`). The variable is read here, not by
+/// clap, which treats an empty value as a missing argument.
+fn db_path(flag: Option<PathBuf>, env: Option<OsString>) -> Result<PathBuf> {
+    if let Some(path) = flag.or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from)) {
+        return Ok(path);
+    }
+    let data = data_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
+        .ok_or(Error::NoDataDir)?;
+    Ok(data.join("ferrodo").join("ferrodo.db"))
+}
+
+/// The warning for a database on a Windows drive under WSL (spec §14), given
+/// the contents of `/proc/sys/kernel/osrelease` and the absolute path.
+fn wsl_warning(osrelease: &str, db: &Path) -> Option<String> {
+    let wsl = osrelease.to_lowercase().contains("microsoft");
+    (wsl && db.starts_with("/mnt")).then(|| {
+        format!(
+            "warning: database is on a Windows drive ({}); SQLite locking is unreliable \
+             there. Keep it on the Linux filesystem (e.g. ~/.local/share/ferrodo).",
+            db.display()
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WSL: &str = "5.15.167.4-microsoft-standard-WSL2\n";
+
+    #[test]
+    fn wsl_warning_only_for_windows_drives_under_wsl() {
+        let on_c = Path::new("/mnt/c/Users/me/ferrodo.db");
+        assert_eq!(
+            wsl_warning(WSL, on_c).as_deref(),
+            Some(
+                "warning: database is on a Windows drive (/mnt/c/Users/me/ferrodo.db); \
+                 SQLite locking is unreliable there. Keep it on the Linux filesystem \
+                 (e.g. ~/.local/share/ferrodo)."
+            )
+        );
+        assert!(wsl_warning("4.4.0-19041-Microsoft", on_c).is_some());
+        assert_eq!(wsl_warning("6.18.7-76061807-generic\n", on_c), None);
+        assert_eq!(wsl_warning(WSL, Path::new("/home/me/ferrodo.db")), None);
+        assert_eq!(wsl_warning(WSL, Path::new("/mnta/ferrodo.db")), None);
+    }
+
+    #[test]
+    fn data_dir_follows_xdg() {
+        let home = || Some(OsString::from("/home/me"));
+        assert_eq!(
+            data_dir(Some("/data".into()), home()),
+            Some(PathBuf::from("/data"))
+        );
+        // Unset, empty or relative XDG_DATA_HOME falls back to ~/.local/share.
+        for xdg in [None, Some("".into()), Some("relative/dir".into())] {
+            assert_eq!(
+                data_dir(xdg, home()),
+                Some(PathBuf::from("/home/me/.local/share"))
+            );
+        }
+        // No usable home: no default (the caller asks for --db).
+        for home in [None, Some("".into()), Some("relative".into())] {
+            assert_eq!(data_dir(None, home), None);
+        }
+    }
+
+    #[test]
+    fn db_path_prefers_the_flag_then_the_variable() {
+        let flag = PathBuf::from("/tmp/flag.db");
+        let env = Some(OsString::from("/tmp/env.db"));
+        assert_eq!(db_path(Some(flag.clone()), env.clone()).unwrap(), flag);
+        assert_eq!(db_path(None, env).unwrap(), PathBuf::from("/tmp/env.db"));
+        for unset in [None, Some(OsString::new())] {
+            assert!(
+                db_path(None, unset)
+                    .unwrap()
+                    .ends_with("ferrodo/ferrodo.db")
+            );
+        }
+    }
+}
