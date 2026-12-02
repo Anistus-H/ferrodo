@@ -86,3 +86,40 @@ fn errors_go_to_stderr() {
         .stdout("")
         .stderr("error: task 9 not found\n");
 }
+
+#[test]
+fn a_hash_id_in_a_list_is_a_usage_error() {
+    let home = Home::new();
+    home.fdo()
+        .args(["done", "#12"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains("task IDs are numbers like 12"));
+}
+
+#[test]
+fn done_undo_round_trip() {
+    let home = Home::new();
+    home.fdo().args(["add", "a"]).assert().success();
+    home.fdo()
+        .args(["done", "1"])
+        .assert()
+        .success()
+        .stdout("completed 1\n");
+    home.fdo()
+        .arg("undo")
+        .assert()
+        .success()
+        .stdout("undid: complete 1\n");
+}
+
+#[test]
+fn quiet_never_hides_errors() {
+    let home = Home::new();
+    home.fdo()
+        .args(["-q", "done", "99"])
+        .assert()
+        .code(3)
+        .stdout("")
+        .stderr("error: task 99 not found\n");
+}

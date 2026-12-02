@@ -48,6 +48,36 @@ pub(crate) enum Command {
         note: Option<String>,
     },
 
+    /// Mark tasks as done
+    Done {
+        /// The task IDs, e.g. 12 13
+        #[arg(required = true, value_name = "ID", value_parser = parse_id)]
+        ids: Vec<ShortId>,
+
+        /// Also complete the tasks' open subtasks
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Mark done tasks as open again
+    Reopen {
+        /// The task IDs, e.g. 12 13
+        #[arg(required = true, value_name = "ID", value_parser = parse_id)]
+        ids: Vec<ShortId>,
+    },
+
+    /// Delete tasks
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// The task IDs, e.g. 12 13
+        #[arg(required = true, value_name = "ID", value_parser = parse_id)]
+        ids: Vec<ShortId>,
+
+        /// Also delete the tasks' subtasks
+        #[arg(long)]
+        force: bool,
+    },
+
     /// Undo the last change
     Undo,
 }

@@ -30,6 +30,9 @@ pub(crate) fn execute(
             };
             vec![output::added(&service.add(&text.join(" "), options)?)]
         }
+        Command::Done { ids, force } => output::completed(&service.complete(&ids, force)?, &ids),
+        Command::Reopen { ids } => output::reopened(&service.reopen(&ids)?, &ids),
+        Command::Delete { ids, force } => output::deleted(&service.delete(&ids, force)?),
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
     };
     if quiet {
@@ -50,6 +53,7 @@ mod tests {
 
     use super::*;
     use crate::cli::args::Cli;
+    use crate::service::Settings;
     use crate::service::test_support::*;
 
     /// Parses `args` (after `fdo`) and runs the command.
@@ -134,5 +138,157 @@ mod tests {
         ok(&mut s, &["add", "x"]);
         assert_eq!(ok(&mut s, &["undo"]), "undid: add 1\n");
         assert_eq!(ok(&mut s, &["undo"]), "nothing to undo\n");
+    }
+
+    // ---- done, reopen, delete --------------------------------------------
+
+    /// Task 1 with subtasks 2 and 3.
+    fn family(service: &mut TaskService) {
+        ok(service, &["add", "Parent"]);
+        ok(service, &["add", "a", "--parent", "1"]);
+        ok(service, &["add", "b", "--parent", "1"]);
+    }
+
+    #[test]
+    fn done_one() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        assert_eq!(ok(&mut s, &["done", "1"]), "completed 1\n");
+    }
+
+    #[test]
+    fn done_several_in_order() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        ok(&mut s, &["add", "b"]);
+        assert_eq!(
+            ok(&mut s, &["done", "2", "1"]),
+            "completed 2\ncompleted 1\n"
+        );
+    }
+
+    #[test]
+    fn done_already() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        ok(&mut s, &["add", "b"]);
+        ok(&mut s, &["done", "1"]);
+        assert_eq!(
+            ok(&mut s, &["done", "2", "1"]),
+            "completed 2\n1 was already done\n"
+        );
+    }
+
+    #[test]
+    fn done_forced() {
+        let (_tmp, mut s) = service();
+        family(&mut s);
+        assert_eq!(
+            ok(&mut s, &["done", "1", "--force"]),
+            "completed 1 (with subtasks 2 3)\n"
+        );
+    }
+
+    #[test]
+    fn done_refused() {
+        let (_tmp, mut s) = service();
+        family(&mut s);
+        let (result, out) = run(&mut s, &["done", "1"]);
+        let err = result.unwrap_err();
+        assert_eq!(err.to_string(), "task 1 has 2 open subtasks");
+        assert_eq!(err.hint(), Some("use --force to complete them too"));
+        assert_eq!(err.exit_code(), 4);
+        assert_eq!(out, "");
+        assert!(!by_short_id(&mut s, 1).unwrap().status.is_done());
+    }
+
+    #[test]
+    fn done_recurring() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Standup", "every:week", "due:today"]);
+        assert_eq!(
+            ok(&mut s, &["done", "1"]),
+            "completed 1; next: 2 due 2026-10-16\n"
+        );
+    }
+
+    #[test]
+    fn done_series_ended() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "every:year", "due:9999-06-01"]);
+        assert_eq!(
+            ok(&mut s, &["done", "1"]),
+            "completed 1; no later date in its series\n"
+        );
+    }
+
+    #[test]
+    fn done_auto_parent() {
+        let settings = Settings {
+            auto_complete_parent: true,
+            ..Settings::default()
+        };
+        let (_tmp, mut s) = service_with(settings);
+        ok(&mut s, &["add", "Parent", "every:week", "due:today"]);
+        ok(&mut s, &["add", "a", "--parent", "1"]);
+        assert_eq!(
+            ok(&mut s, &["done", "2"]),
+            "completed 2\ncompleted 1 (its last subtask is done); next: 3 due 2026-10-16\n"
+        );
+    }
+
+    #[test]
+    fn reopen_lines() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        ok(&mut s, &["done", "1"]);
+        assert_eq!(ok(&mut s, &["reopen", "1"]), "reopened 1\n");
+        assert_eq!(ok(&mut s, &["reopen", "1"]), "1 was already open\n");
+
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Parent"]);
+        ok(&mut s, &["add", "a", "--parent", "1"]);
+        ok(&mut s, &["done", "1", "--force"]);
+        assert_eq!(
+            ok(&mut s, &["reopen", "2"]),
+            "reopened 2\nreopened 1 (parent of 2)\n"
+        );
+    }
+
+    #[test]
+    fn delete_lines() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        ok(&mut s, &["add", "b"]);
+        assert_eq!(ok(&mut s, &["delete", "1"]), "deleted 1\n");
+        assert_eq!(ok(&mut s, &["rm", "2"]), "deleted 2\n");
+
+        let (_tmp, mut s) = service();
+        family(&mut s);
+        assert_eq!(
+            ok(&mut s, &["delete", "1", "--force"]),
+            "deleted 1 (with subtasks 2 3)\n"
+        );
+    }
+
+    #[test]
+    fn an_unknown_id_changes_nothing() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let (result, out) = run(&mut s, &["done", "1", "99"]);
+        let err = result.unwrap_err();
+        assert_eq!(
+            (err.to_string().as_str(), err.exit_code()),
+            ("task 99 not found", 3)
+        );
+        assert_eq!(out, "");
+        assert!(!by_short_id(&mut s, 1).unwrap().status.is_done());
+    }
+
+    #[test]
+    fn ids_are_required() {
+        for command in ["done", "reopen", "delete"] {
+            assert!(!parses(&[command]), "{command}");
+        }
     }
 }
