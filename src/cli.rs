@@ -3,7 +3,11 @@
 
 mod args;
 mod commands;
+#[allow(dead_code)] // first used by the listing commands (PR 5.2, task 3)
+mod format;
 mod output;
+#[allow(dead_code)] // first used by the listing commands (PR 5.2, task 3)
+mod table;
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
