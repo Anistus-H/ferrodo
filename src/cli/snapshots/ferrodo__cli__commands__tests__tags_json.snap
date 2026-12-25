@@ -1,0 +1,10 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+[
+  {
+    "name": "backend",
+    "open_tasks": 1
+  }
+]

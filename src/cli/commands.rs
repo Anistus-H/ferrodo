@@ -8,8 +8,10 @@ use std::io::Write;
 use jiff::tz::TimeZone;
 
 use super::args::{Command, ViewArg};
+use super::format;
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
+use crate::exchange::{ProjectJson, TagJson, TaskJson};
 use crate::service::{AddOptions, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
@@ -41,15 +43,17 @@ pub(crate) fn execute(
     err: &mut impl Write,
 ) -> Result<()> {
     let lines = match command {
-        Command::List { filter, view } => return list(service, view, &filter, output, out, err),
-        Command::Today { filter } => {
-            return list(service, ViewArg::Today, &filter, output, out, err);
+        Command::List { filter, view, json } => {
+            return list(service, view, &filter, json, output, out, err);
         }
-        Command::Upcoming { filter } => {
-            return list(service, ViewArg::Upcoming, &filter, output, out, err);
+        Command::Today { filter, json } => {
+            return list(service, ViewArg::Today, &filter, json, output, out, err);
         }
-        Command::Inbox { filter } => {
-            return list(service, ViewArg::Inbox, &filter, output, out, err);
+        Command::Upcoming { filter, json } => {
+            return list(service, ViewArg::Upcoming, &filter, json, output, out, err);
+        }
+        Command::Inbox { filter, json } => {
+            return list(service, ViewArg::Inbox, &filter, json, output, out, err);
         }
         Command::Add { text, parent, note } => {
             let options = AddOptions {
@@ -61,20 +65,35 @@ pub(crate) fn execute(
         Command::Done { ids, force } => output::completed(&service.complete(&ids, force)?, &ids),
         Command::Reopen { ids } => output::reopened(&service.reopen(&ids)?, &ids),
         Command::Delete { ids, force } => output::deleted(&service.delete(&ids, force)?),
-        Command::Show { id } => {
+        Command::Show { id, json } => {
             let detail = service.show(id)?;
+            if json {
+                return print_json(out, &TaskJson::new(&detail.task, false, &detail.subtasks));
+            }
             let lines = output::detail(&detail, service.today(), &output.tz);
             return print(out, &lines, "cannot write the output");
         }
-        Command::Projects => {
-            let names = service.projects()?;
-            let names = names
+        Command::Projects { json } => {
+            let projects = service.projects()?;
+            if json {
+                let projects: Vec<ProjectJson> = projects
+                    .iter()
+                    .map(|(project, n)| ProjectJson::new(project, *n))
+                    .collect();
+                return print_json(out, &projects);
+            }
+            let names = projects
                 .iter()
-                .map(|(name, n)| (name.as_str().to_string(), *n));
+                .map(|(project, n)| (project.name.as_str().to_string(), *n));
             return counts(&output::counted(names), "no projects", output, out, err);
         }
-        Command::Tags => {
+        Command::Tags { json } => {
             let names = service.tags()?;
+            if json {
+                let tags: Vec<TagJson> =
+                    names.iter().map(|(tag, n)| TagJson::new(tag, *n)).collect();
+                return print_json(out, &tags);
+            }
             let names = names
                 .iter()
                 .map(|(name, n)| (format!("+{}", name.as_str()), *n));
@@ -88,11 +107,12 @@ pub(crate) fn execute(
     print(out, &lines, SAVED)
 }
 
-/// `fdo list` and its shortcuts.
+/// `fdo list` and its shortcuts: a table, or JSON with `json`.
 fn list(
     service: &mut TaskService,
     view: ViewArg,
     filter: &[String],
+    json: bool,
     output: &Output,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -113,6 +133,13 @@ fn list(
         });
     }
     let rows = service.view(&view, &filter.join(" "))?;
+    if json {
+        let tasks: Vec<TaskJson> = rows
+            .iter()
+            .map(|row| TaskJson::new(&row.task, row.context, &row.subtasks))
+            .collect();
+        return print_json(out, &tasks);
+    }
     let lines = output::listing(&rows, layout, service.today(), output);
     if lines.is_empty() {
         note(err, output, "no tasks");
@@ -166,6 +193,34 @@ fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
         }),
         Ok(()) => Ok(()),
     }
+}
+
+/// Writes `value` as pretty-printed JSON and a newline, like [`print`].
+///
+/// Control and invisible formatting characters that serde leaves raw (DEL,
+/// C1 controls, bidi overrides, zero-width characters) are written as
+/// `\uXXXX`, as `show` escapes them: the JSON still parses back to the exact
+/// stored text, but can't move the cursor or reorder a terminal line. They
+/// are all in the Basic Multilingual Plane and can only occur inside strings,
+/// and serde already escapes newline and tab there, so a raw newline is
+/// layout.
+fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
+    const CONTEXT: &str = "cannot write the output";
+    let text = serde_json::to_string_pretty(value).map_err(|e| Error::Io {
+        context: CONTEXT.to_string(),
+        source: std::io::Error::other(e),
+    })?;
+    let text = text
+        .chars()
+        .map(|c| {
+            if format::is_hidden(c) {
+                format!("\\u{:04x}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect::<String>();
+    print(out, &[text], CONTEXT)
 }
 
 #[cfg(test)]
@@ -901,5 +956,229 @@ mod tests {
             listed(&mut s, &["tags"]),
             (String::new(), "no tags\n".to_string())
         );
+    }
+
+    // ---- json -------------------------------------------------------------
+
+    /// `out` parsed as JSON.
+    fn json(out: &str) -> serde_json::Value {
+        serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"))
+    }
+
+    /// `out` with each quoted ULID replaced by `id-N`, numbered by first
+    /// appearance: new IDs have a random part, so snapshots can't hold them,
+    /// but which `parent_id` points at which task stays visible.
+    fn stable_ids(out: &str) -> String {
+        let is_ulid = |text: &str| {
+            text.len() == 26
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        let mut result = String::new();
+        let mut rest = out;
+        while let Some(quote) = rest.find('"') {
+            result.push_str(&rest[..=quote]);
+            rest = &rest[quote + 1..];
+            if let Some(ulid) = rest
+                .get(..26)
+                .filter(|t| is_ulid(t) && rest[26..].starts_with('"'))
+            {
+                let n = seen.iter().position(|s| *s == ulid).unwrap_or_else(|| {
+                    seen.push(ulid);
+                    seen.len() - 1
+                });
+                result.push_str("id-");
+                result.push_str(&(n + 1).to_string());
+                rest = &rest[27..];
+                result.push('"');
+            }
+        }
+        result.push_str(rest);
+        result
+    }
+
+    #[test]
+    fn stable_ids_numbers_ulids() {
+        let out = "{\"id\": \"01M4G1NXBVD3THJZE78AGK0D8D\", \"title\": \"ABC\", \
+                   \"parent_id\": \"01M4G1NXBVJBBK92E1KZ697NCM\", \
+                   \"other\": \"01M4G1NXBVD3THJZE78AGK0D8D\"}";
+        assert_eq!(
+            stable_ids(out),
+            "{\"id\": \"id-1\", \"title\": \"ABC\", \"parent_id\": \"id-2\", \"other\": \"id-1\"}"
+        );
+    }
+
+    #[test]
+    fn list_json() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (out, err) = listed(&mut s, &["list", "--json"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        assert_eq!(err, "");
+        let value = json(&out);
+        let rows = value.as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{out}");
+        let parent = rows.iter().find(|r| r["short_id"] == 2).unwrap();
+        assert_eq!(parent["subtasks"].as_array().unwrap().len(), 2, "{out}");
+        assert!(out.ends_with("]\n"), "{out}");
+    }
+
+    #[test]
+    fn upcoming_json_with_context() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Plan trip @home"]);
+        ok(
+            &mut s,
+            &["add", "book flights due:2026-10-20", "--parent", "1"],
+        );
+        let (out, _) = listed(&mut s, &["upcoming", "--json"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        let value = json(&out);
+        assert_eq!(value.as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(value[0]["context"], true, "{out}");
+        assert_eq!(value[0]["subtasks"][0]["title"], "book flights", "{out}");
+        assert!(!out.contains("Tue Oct 20"), "no date lines: {out}");
+    }
+
+    #[test]
+    fn show_json() {
+        let (_tmp, mut s) = service();
+        ok(
+            &mut s,
+            &[
+                "add",
+                "Standup every:week due:today",
+                "--note",
+                "agenda\nfirst",
+            ],
+        );
+        ok(&mut s, &["add", "notes", "--parent", "1"]);
+        ok(&mut s, &["add", "agenda due:2026-10-08", "--parent", "1"]);
+        ok(&mut s, &["done", "2"]);
+        let (out, _) = listed(&mut s, &["show", "--json", "1"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        let value = json(&out);
+        assert!(value.is_object(), "{out}");
+        assert_eq!(value["recurrence"]["rule"], "1w", "{out}");
+        assert_eq!(value["subtasks"].as_array().unwrap().len(), 2, "{out}");
+    }
+
+    #[test]
+    fn an_empty_json_listing_is_brackets() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let empty = ("[]\n".to_string(), String::new());
+        assert_eq!(listed(&mut s, &["list", "--json", "@nope"]), empty);
+        assert_eq!(listed(&mut s, &["-q", "today", "--json"]), empty);
+    }
+
+    #[test]
+    fn json_keeps_text_exact() {
+        let (_tmp, mut s) = service();
+        let note = "say \"hi\"\n\ttab \u{1b}[31m 👍";
+        ok(&mut s, &["add", "Café \"quoted\" 👍", "--note", note]);
+        let (out, _) = listed(&mut s, &["list", "--json"]);
+        let value = json(&out);
+        assert_eq!(value[0]["notes"], note, "{out}");
+        assert_eq!(value[0]["title"], "Café \"quoted\" 👍", "{out}");
+        assert!(!out.contains("\\u{1b}"), "{out}");
+        assert!(
+            !out.contains('\u{1b}'),
+            "a raw ESC is escaped by JSON: {out}"
+        );
+    }
+
+    #[test]
+    fn json_escapes_hidden_characters() {
+        // C1 controls (U+009B starts an escape sequence in some terminals),
+        // bidi overrides, DEL and zero-width characters are written as
+        // \uXXXX, like `show` escapes them; the text still parses back exact.
+        let (_tmp, mut s) = service();
+        let note = "a\u{9b}31mRED\u{202e}abc\u{7f}\u{200b}\u{2028}\u{feff}z";
+        ok(&mut s, &["add", "a", "--note", note]);
+        for args in [&["list", "--json"][..], &["show", "--json", "1"]] {
+            let (out, _) = listed(&mut s, args);
+            let value = json(&out);
+            let notes = if value.is_array() {
+                &value[0]["notes"]
+            } else {
+                &value["notes"]
+            };
+            assert_eq!(notes, note, "{out}");
+            for hidden in [
+                '\u{9b}', '\u{202e}', '\u{7f}', '\u{200b}', '\u{2028}', '\u{feff}',
+            ] {
+                assert!(!out.contains(hidden), "{hidden:?} raw in {out}");
+            }
+            assert!(out.contains("\\u009b") && out.contains("\\u202e"), "{out}");
+        }
+    }
+
+    #[test]
+    fn json_after_filter_words_is_refused() {
+        let (_tmp, mut s) = service();
+        let (result, out) = run(&mut s, &["today", "@work", "--json"]);
+        let err = result.unwrap_err();
+        assert_eq!(err.to_string(), "options go before the filter words");
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error_for_json() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let mut out = Failing(std::io::ErrorKind::BrokenPipe);
+        run_into(&mut s, &["list", "--json"], &mut out).unwrap();
+    }
+
+    #[test]
+    fn show_json_unknown_task() {
+        let (_tmp, mut s) = service();
+        let (result, out) = run(&mut s, &["show", "--json", "99"]);
+        assert_eq!(result.unwrap_err().exit_code(), 3);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn projects_json() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["add", "Mow the lawn @home"]);
+        let (out, err) = listed(&mut s, &["projects", "--json"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        assert_eq!(err, "");
+        let value = json(&out);
+        assert_eq!(value[0]["name"], "home", "{out}");
+        assert_eq!(value[0]["open_tasks"], 1, "{out}");
+        assert_eq!(value[1]["name"], "work", "{out}");
+        let keys: Vec<usize> = ["\"id\"", "\"name\"", "\"open_tasks\""]
+            .iter()
+            .map(|key| out.find(key).unwrap())
+            .collect();
+        assert!(keys.is_sorted(), "{out}");
+    }
+
+    #[test]
+    fn tags_json() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (out, err) = listed(&mut s, &["tags", "--json"]);
+        insta::assert_snapshot!(out);
+        assert_eq!(err, "");
+        assert_eq!(
+            json(&out),
+            serde_json::json!([{"name": "backend", "open_tasks": 1}])
+        );
+    }
+
+    #[test]
+    fn no_projects_or_tags_json() {
+        let (_tmp, mut s) = service();
+        let empty = ("[]\n".to_string(), String::new());
+        assert_eq!(listed(&mut s, &["projects", "--json"]), empty);
+        assert_eq!(listed(&mut s, &["tags", "--json"]), empty);
     }
 }

@@ -6,6 +6,7 @@
 pub mod cli;
 pub mod clock;
 pub mod error;
+pub mod exchange;
 pub mod model;
 pub mod parse;
 pub mod recur;

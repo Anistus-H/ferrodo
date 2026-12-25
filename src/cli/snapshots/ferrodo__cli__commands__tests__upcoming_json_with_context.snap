@@ -1,0 +1,47 @@
+---
+source: src/cli/commands.rs
+expression: stable_ids(&out)
+---
+[
+  {
+    "short_id": 1,
+    "id": "id-1",
+    "title": "Plan trip",
+    "notes": null,
+    "status": "open",
+    "priority": null,
+    "due": null,
+    "project_id": "id-2",
+    "project": "home",
+    "parent_id": null,
+    "tags": [],
+    "recurrence": null,
+    "completed_at": null,
+    "created_at": "2026-10-09T10:00:00.123Z",
+    "updated_at": "2026-10-09T10:00:00.123Z",
+    "deleted_at": null,
+    "context": true,
+    "subtasks": [
+      {
+        "short_id": 2,
+        "id": "id-3",
+        "title": "book flights",
+        "notes": null,
+        "status": "open",
+        "priority": null,
+        "due": "2026-10-20",
+        "project_id": "id-2",
+        "project": "home",
+        "parent_id": "id-1",
+        "tags": [],
+        "recurrence": null,
+        "completed_at": null,
+        "created_at": "2026-10-09T10:00:00.123Z",
+        "updated_at": "2026-10-09T10:00:00.123Z",
+        "deleted_at": null,
+        "context": false,
+        "subtasks": []
+      }
+    ]
+  }
+]

@@ -197,3 +197,36 @@ fn an_empty_list_says_so_on_stderr() {
         .stdout("")
         .stderr("no tasks\n");
 }
+
+#[test]
+fn json_is_never_colored() {
+    let home = Home::new();
+    home.fdo()
+        .args(["add", "Pay rent due:today"])
+        .assert()
+        .success();
+    let out = home
+        .fdo()
+        .args(["--color", "always", "list", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert!(!out.contains('\x1b'), "{out}");
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(value.as_array().map(Vec::len), Some(1), "{out}");
+    assert_eq!(value[0]["title"], "Pay rent", "{out}");
+}
+
+#[test]
+fn json_show_not_found() {
+    let home = Home::new();
+    home.fdo()
+        .args(["show", "--json", "99"])
+        .assert()
+        .code(3)
+        .stdout("")
+        .stderr(predicates::str::starts_with("error: "));
+}
