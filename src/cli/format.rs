@@ -62,6 +62,20 @@ pub(crate) fn tags(tags: &BTreeSet<TagName>) -> String {
         .join(" ")
 }
 
+/// Whether `c` is a control or invisible formatting character (other than
+/// newline and tab) that could move the cursor, recolor the terminal or
+/// hide text, so stored text shows it escaped.
+pub(crate) fn is_hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{2060}' | '\u{FEFF}'
+        )
+}
+
 /// The terminal columns `text` takes (wide characters take two).
 pub(crate) fn width(text: &str) -> usize {
     text.width()

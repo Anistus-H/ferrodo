@@ -423,19 +423,9 @@ fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone) -> String {
 /// (other than newline and tab), shown as `\u{1b}` so they can't move the
 /// cursor, recolor the terminal or hide text.
 fn escape_controls(text: &str) -> String {
-    let hidden = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || matches!(
-                c,
-                '\u{2028}' | '\u{2029}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{2060}' | '\u{FEFF}'
-            )
-    };
     text.chars()
         .map(|c| {
-            if hidden(c) {
+            if format::is_hidden(c) {
                 format!("\\u{{{:x}}}", u32::from(c))
             } else {
                 c.to_string()

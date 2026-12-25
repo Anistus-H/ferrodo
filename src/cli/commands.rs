@@ -8,6 +8,7 @@ use std::io::Write;
 use jiff::tz::TimeZone;
 
 use super::args::{Command, ViewArg};
+use super::format;
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
 use crate::exchange::{ProjectJson, TagJson, TaskJson};
@@ -195,12 +196,30 @@ fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
 }
 
 /// Writes `value` as pretty-printed JSON and a newline, like [`print`].
+///
+/// Control and invisible formatting characters that serde leaves raw (DEL,
+/// C1 controls, bidi overrides, zero-width characters) are written as
+/// `\uXXXX`, as `show` escapes them: the JSON still parses back to the exact
+/// stored text, but can't move the cursor or reorder a terminal line. They
+/// are all in the Basic Multilingual Plane and can only occur inside strings,
+/// and serde already escapes newline and tab there, so a raw newline is
+/// layout.
 fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
     const CONTEXT: &str = "cannot write the output";
     let text = serde_json::to_string_pretty(value).map_err(|e| Error::Io {
         context: CONTEXT.to_string(),
         source: std::io::Error::other(e),
     })?;
+    let text = text
+        .chars()
+        .map(|c| {
+            if format::is_hidden(c) {
+                format!("\\u{:04x}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect::<String>();
     print(out, &[text], CONTEXT)
 }
 
@@ -1069,6 +1088,32 @@ mod tests {
             !out.contains('\u{1b}'),
             "a raw ESC is escaped by JSON: {out}"
         );
+    }
+
+    #[test]
+    fn json_escapes_hidden_characters() {
+        // C1 controls (U+009B starts an escape sequence in some terminals),
+        // bidi overrides, DEL and zero-width characters are written as
+        // \uXXXX, like `show` escapes them; the text still parses back exact.
+        let (_tmp, mut s) = service();
+        let note = "a\u{9b}31mRED\u{202e}abc\u{7f}\u{200b}\u{2028}\u{feff}z";
+        ok(&mut s, &["add", "a", "--note", note]);
+        for args in [&["list", "--json"][..], &["show", "--json", "1"]] {
+            let (out, _) = listed(&mut s, args);
+            let value = json(&out);
+            let notes = if value.is_array() {
+                &value[0]["notes"]
+            } else {
+                &value["notes"]
+            };
+            assert_eq!(notes, note, "{out}");
+            for hidden in [
+                '\u{9b}', '\u{202e}', '\u{7f}', '\u{200b}', '\u{2028}', '\u{feff}',
+            ] {
+                assert!(!out.contains(hidden), "{hidden:?} raw in {out}");
+            }
+            assert!(out.contains("\\u009b") && out.contains("\\u202e"), "{out}");
+        }
     }
 
     #[test]
