@@ -76,6 +76,40 @@ pub(crate) enum Command {
         note: Option<String>,
     },
 
+    /// Change a task, e.g. fdo edit 12 p:h due:fri +urgent -old @work
+    Edit {
+        /// The task ID, e.g. 12
+        #[arg(value_name = "ID", value_parser = parse_id)]
+        id: ShortId,
+
+        #[arg(
+            value_name = "MODIFIER",
+            allow_hyphen_values = true,
+            help = "Changes, e.g. p:h due:fri +urgent -old @work (options go first)"
+        )]
+        modifiers: Vec<String>,
+
+        /// A new title
+        #[arg(long, value_name = "TITLE")]
+        title: Option<String>,
+
+        /// New notes (empty clears them)
+        #[arg(long, value_name = "TEXT", conflicts_with = "edit_note")]
+        note: Option<String>,
+
+        /// Write the notes in your editor ($VISUAL or $EDITOR)
+        #[arg(long)]
+        edit_note: bool,
+
+        /// Make it a subtask of this task
+        #[arg(long, value_name = "ID", value_parser = parse_id, conflicts_with = "no_parent")]
+        parent: Option<ShortId>,
+
+        /// Make a subtask a top-level task
+        #[arg(long)]
+        no_parent: bool,
+    },
+
     /// Mark tasks as done
     Done {
         /// The task IDs, e.g. 12 13
