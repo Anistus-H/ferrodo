@@ -7,7 +7,7 @@ use std::io::Write;
 
 use jiff::tz::TimeZone;
 
-use super::args::{Command, ViewArg};
+use super::args::{Command, NameAction, ViewArg};
 use super::editor::{Draft, NoteEditor};
 use super::format;
 use super::output::{self, Layout};
@@ -126,6 +126,18 @@ pub(crate) fn execute(
         }
         Command::Projects { json } => return projects(service, json, output, out, err),
         Command::Tags { json } => return tags(service, json, output, out, err),
+        Command::Project {
+            action: NameAction::Rename { old, new },
+        } => {
+            let report = service.rename_project(sigil(&old, '@'), sigil(&new, '@'))?;
+            vec![output::renamed("project", &report)]
+        }
+        Command::Tag {
+            action: NameAction::Rename { old, new },
+        } => {
+            let report = service.rename_tag(sigil(&old, '+'), sigil(&new, '+'))?;
+            vec![output::renamed("tag", &report)]
+        }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
     };
     if output.quiet {
@@ -170,6 +182,12 @@ fn list(
         return Ok(());
     }
     print(out, &lines, "cannot write the output")
+}
+
+/// `name` without one leading `sigil` (`@work` → `work`): people type
+/// project and tag names the way they write them in tasks.
+fn sigil(name: &str, sigil: char) -> &str {
+    name.strip_prefix(sigil).unwrap_or(name)
 }
 
 /// Refuses `words` that look like options (`--title`).
@@ -1757,5 +1775,79 @@ mod tests {
         }
         assert_eq!(editor.calls(), Vec::<(String, String)>::new());
         assert_eq!(by_short_id(&mut s, 2), None);
+    }
+
+    // ---- rename -----------------------------------------------------------
+
+    #[test]
+    fn project_rename_messages() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a @work"]);
+        ok(&mut s, &["add", "b @work"]);
+        ok(&mut s, &["add", "c @home"]);
+        assert_eq!(
+            ok(&mut s, &["project", "rename", "work", "job"]),
+            "renamed project work to job (2 tasks)\n"
+        );
+        assert_eq!(
+            ok(&mut s, &["project", "rename", "job", "home"]),
+            "merged project job into home (2 tasks moved)\n"
+        );
+        assert_eq!(
+            ok(&mut s, &["project", "rename", "home", "home"]),
+            "project home unchanged\n"
+        );
+    }
+
+    #[test]
+    fn tag_rename_messages() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a +bug"]);
+        assert_eq!(
+            ok(&mut s, &["tag", "rename", "bug", "defect"]),
+            "renamed tag bug to defect (1 task)\n"
+        );
+        ok(&mut s, &["add", "b +x"]);
+        assert_eq!(
+            ok(&mut s, &["tag", "rename", "x", "defect"]),
+            "merged tag x into defect (1 task moved)\n"
+        );
+    }
+
+    #[test]
+    fn sigils_are_dropped() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a @work +bug"]);
+        ok(&mut s, &["project", "rename", "@work", "@job"]);
+        ok(&mut s, &["tag", "rename", "+bug", "+defect"]);
+        let task = by_short_id(&mut s, 1).unwrap();
+        assert_eq!(tag_names(&task), ["defect"]);
+        assert_eq!(task.project.unwrap().name.as_str(), "job");
+    }
+
+    #[test]
+    fn unknown_name_is_a_usage_error() {
+        let (_tmp, mut s) = service();
+        let err = run(&mut s, &["project", "rename", "nope", "x"])
+            .0
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(err.hint(), Some("see fdo projects"));
+    }
+
+    #[test]
+    fn quiet_rename() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a @work"]);
+        assert_eq!(ok(&mut s, &["-q", "project", "rename", "work", "job"]), "");
+    }
+
+    #[test]
+    fn rename_then_undo() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a +bug"]);
+        ok(&mut s, &["tag", "rename", "bug", "defect"]);
+        assert_eq!(ok(&mut s, &["undo"]), "undid: rename tag bug\n");
+        assert_eq!(tag_names(&by_short_id(&mut s, 1).unwrap()), ["bug"]);
     }
 }

@@ -68,6 +68,19 @@ impl Reader<'_> {
         self.load("WHERE t.deleted_at IS NULL", "", &[])
     }
 
+    /// A project by ID, live or deleted. (Tests only for now; export with
+    /// `--include-deleted` will need it.)
+    #[cfg(test)]
+    pub(crate) fn project(&self, id: crate::model::ProjectId) -> Result<Option<Project>> {
+        let sql = format!("{PROJECT_SELECT} WHERE id = ?1");
+        let row = self
+            .conn
+            .query_row(&sql, params![id.to_string()], RawNamed::from_row)
+            .optional()
+            .map_err(read_error)?;
+        row.map(RawNamed::project).transpose()
+    }
+
     /// The live project with this name, compared without regard to case.
     pub(crate) fn project_by_name(&self, name: &ProjectName) -> Result<Option<Project>> {
         let sql = format!("{PROJECT_SELECT} WHERE name = ?1 COLLATE NOCASE AND deleted_at IS NULL");

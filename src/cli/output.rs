@@ -8,7 +8,10 @@ use jiff::tz::TimeZone;
 use super::format;
 use super::table::{Cell, Line, Paint, Table};
 use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
-use crate::service::{CompleteReport, DeleteReport, EditReport, ReopenReport, TaskDetail, ViewRow};
+use crate::service::{
+    CompleteReport, DeleteReport, EditReport, RenameOutcome, RenameReport, ReopenReport,
+    TaskDetail, ViewRow,
+};
 
 use super::commands::Output;
 
@@ -32,6 +35,22 @@ pub(crate) fn edited(report: &EditReport) -> String {
         .map(|sub| sub.get().to_string())
         .collect();
     format!("edited {id} (subtasks {} moved with it)", moved.join(" "))
+}
+
+/// `renamed project work to job (6 tasks)`, `merged tag bug into defect
+/// (1 task moved)`, or `project work unchanged`; `kind` is `project` or
+/// `tag`.
+pub(crate) fn renamed(kind: &str, report: &RenameReport) -> String {
+    let tasks = match report.tasks {
+        1 => "1 task".to_string(),
+        n => format!("{n} tasks"),
+    };
+    let RenameReport { old, new, .. } = report;
+    match report.outcome {
+        RenameOutcome::Renamed => format!("renamed {kind} {old} to {new} ({tasks})"),
+        RenameOutcome::Merged => format!("merged {kind} {old} into {new} ({tasks} moved)"),
+        RenameOutcome::Unchanged => format!("{kind} {old} unchanged"),
+    }
 }
 
 /// `undid: complete 12`, or `nothing to undo`.

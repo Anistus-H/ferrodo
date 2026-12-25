@@ -19,11 +19,13 @@ use crate::store::{Operation, Store, Writer};
 mod complete;
 mod delete;
 mod edit;
+mod rename;
 mod views;
 
 pub use complete::{CompleteReport, NextInstance, ReopenReport};
 pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
+pub use rename::{RenameOutcome, RenameReport};
 pub use views::{TaskDetail, View, ViewRow};
 
 /// Settings that change how the service behaves (from the config file).

@@ -119,7 +119,6 @@ impl Writer<'_> {
     }
 
     /// Saves a changed project (including soft delete).
-    #[allow(dead_code)] // no caller yet (project/tag rename, sync)
     pub(crate) fn update_project(&mut self, p: &Project) -> Result<()> {
         let row = NamedRow {
             id: p.id.to_string(),
@@ -144,7 +143,6 @@ impl Writer<'_> {
     }
 
     /// Saves a changed tag (including soft delete).
-    #[allow(dead_code)] // no caller yet (project/tag rename, sync)
     pub(crate) fn update_tag(&mut self, t: &Tag) -> Result<()> {
         let row = NamedRow {
             id: t.id.to_string(),
