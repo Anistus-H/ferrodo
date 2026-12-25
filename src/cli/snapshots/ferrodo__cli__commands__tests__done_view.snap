@@ -1,0 +1,7 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+ ID  PRI  DONE       TITLE
+  1       today      Standup
+  2  !!!  yesterday  Fix login bug

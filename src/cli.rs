@@ -3,7 +3,9 @@
 
 mod args;
 mod commands;
+mod format;
 mod output;
+mod table;
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
@@ -15,7 +17,8 @@ use crate::clock;
 use crate::error::{Error, Result};
 use crate::service::{Settings, TaskService};
 use crate::store::Store;
-use args::Cli;
+use args::{Cli, ColorChoice};
+use commands::Output;
 
 /// Runs `fdo` with the process's arguments and environment. Argument errors
 /// and `--help` / `--version` are handled by clap, which exits by itself.
@@ -47,7 +50,35 @@ pub fn main() -> Result<()> {
     }
     let store = Store::open(&path)?;
     let mut service = TaskService::new(store, clock, Settings::default());
-    commands::execute(command, &mut service, cli.quiet, &mut io::stdout().lock())
+    let output = output_for(cli.quiet, cli.color);
+    commands::execute(
+        command,
+        &mut service,
+        &output,
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    )
+}
+
+/// How to print: color per `--color` and `NO_COLOR` (spec §10.1), and the
+/// terminal's width when stdout is a terminal (80 if it can't be read).
+fn output_for(quiet: bool, color: ColorChoice) -> Output {
+    let terminal = io::stdout().is_terminal();
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    let color = match color {
+        ColorChoice::Always => true,
+        ColorChoice::Never => false,
+        ColorChoice::Auto => terminal && !no_color,
+    };
+    let width = terminal.then(|| {
+        terminal_size::terminal_size().map_or(80, |(terminal_size::Width(w), _)| usize::from(w))
+    });
+    Output {
+        quiet,
+        color,
+        width,
+        tz: jiff::tz::TimeZone::system(),
+    }
 }
 
 /// The base directory for user data (XDG Base Directory spec): an absolute

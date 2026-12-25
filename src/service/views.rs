@@ -12,7 +12,7 @@ use jiff::civil::Date;
 
 use super::TaskService;
 use crate::error::Result;
-use crate::model::{Priority, ProjectId, ProjectName, TagName, Task, TaskId};
+use crate::model::{Priority, ProjectId, ProjectName, ShortId, TagName, Task, TaskId};
 use crate::parse::{Filter, StatusMatch, parse_filter};
 
 /// A smart view (spec §8.1).
@@ -43,6 +43,20 @@ pub struct ViewRow {
     /// because some of its subtasks do.
     pub context: bool,
     /// The subtasks shown under it, oldest first.
+    pub subtasks: Vec<Task>,
+    /// `(done, total)` over all of the task's live subtasks, shown or not,
+    /// for progress like `(1/3)`.
+    pub subtask_counts: (usize, usize),
+}
+
+/// One task with its family, for `fdo show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskDetail {
+    /// The task.
+    pub task: Task,
+    /// Its parent, if it is a subtask.
+    pub parent: Option<Task>,
+    /// Its live subtasks, oldest first.
     pub subtasks: Vec<Task>,
 }
 
@@ -86,9 +100,34 @@ impl TaskService {
                 task,
                 context: row.context,
                 subtasks,
+                subtask_counts: row.subtask_counts,
             });
         }
         Ok(rows)
+    }
+
+    /// The live task `id` with its live parent and live subtasks.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TaskNotFound`](crate::Error::TaskNotFound) if no live task
+    /// has that ID, and database errors.
+    pub fn show(&mut self, id: ShortId) -> Result<TaskDetail> {
+        self.store.read(|r| {
+            let task = r
+                .task_by_short_id(id)?
+                .ok_or(crate::Error::TaskNotFound { id: id.get() })?;
+            let parent = match task.parent {
+                Some(parent) => r.task(parent)?.filter(|p| !p.is_deleted()),
+                None => None,
+            };
+            let subtasks = r.subtasks(task.id)?;
+            Ok(TaskDetail {
+                task,
+                parent,
+                subtasks,
+            })
+        })
     }
 
     /// Every project with open tasks, with the number of rows its view
@@ -217,6 +256,7 @@ pub(super) struct Layout {
     pub row: usize,
     pub context: bool,
     pub subtasks: Vec<usize>,
+    pub subtask_counts: (usize, usize),
 }
 
 /// The top-level tasks (indices into `tasks`) and the subtasks under each.
@@ -285,6 +325,8 @@ pub(super) fn layout(
     for i in top {
         let mut kids = children.remove(&i).unwrap_or_default();
         kids.sort_by_key(|&k| (tasks[k].created_at, tasks[k].short_id));
+        let done = kids.iter().filter(|&&k| tasks[k].status.is_done()).count();
+        let subtask_counts = (done, kids.len());
         if matches[i] {
             kids.retain(|&k| matches[k] || show_done_subtasks || !tasks[k].status.is_done());
             let key = view.key(&tasks[i], today);
@@ -294,6 +336,7 @@ pub(super) fn layout(
                     row: i,
                     context: false,
                     subtasks: kids,
+                    subtask_counts,
                 },
             ));
         } else {
@@ -307,6 +350,7 @@ pub(super) fn layout(
                     row: i,
                     context: true,
                     subtasks: kids,
+                    subtask_counts,
                 },
             ));
         }
@@ -637,6 +681,28 @@ mod tests {
             vec![(1, false, vec![2]), (3, false, vec![]), (4, false, vec![])]
         );
         assert_eq!(s.view(&View::All, "").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn counts_cover_hidden_subtasks() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "Shopping");
+        for title in ["milk", "bread", "eggs"] {
+            add_under(&mut s, title, 1).unwrap();
+        }
+        s.complete(&ids(&[4]), false).unwrap();
+        let rows = s.view(&View::All, "milk").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].context);
+        assert_eq!(rows[0].subtasks.len(), 1);
+        assert_eq!(rows[0].subtask_counts, (1, 3));
+    }
+
+    #[test]
+    fn counts_without_subtasks() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a");
+        assert_eq!(s.view(&View::All, "").unwrap()[0].subtask_counts, (0, 0));
     }
 
     #[test]

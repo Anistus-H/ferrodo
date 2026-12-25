@@ -2,8 +2,15 @@
 
 use std::collections::HashSet;
 
-use crate::model::{ShortId, Task};
-use crate::service::{CompleteReport, DeleteReport, ReopenReport};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
+use super::format;
+use super::table::{Cell, Line, Paint, Table};
+use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
+use crate::service::{CompleteReport, DeleteReport, ReopenReport, TaskDetail, ViewRow};
+
+use super::commands::Output;
 
 /// `added 12: Fix login bug`
 pub(crate) fn added(task: &Task) -> String {
@@ -109,4 +116,347 @@ fn subtasks_of(parent: ShortId, pairs: &[(ShortId, ShortId)]) -> String {
     } else {
         format!(" (with subtasks {})", subtasks.join(" "))
     }
+}
+
+/// Which columns and grouping a listing uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    /// The DUE column (Today, Inbox, All).
+    Due,
+    /// Grouped under date lines, no DUE column (Upcoming).
+    Upcoming,
+    /// A DONE column with the completion date (Done).
+    Done,
+}
+
+/// The lines of a listing; empty when there are no rows.
+///
+/// Columns: ID, PRI, then DUE (or DONE; Upcoming is grouped under date
+/// lines and has DUE only for subtasks' own dates), TITLE, and PROJECT and TAGS when any task in
+/// the listing has one. Subtasks sit under their row with `├ [x]` / `└ [ ]`;
+/// a context row's title is in parentheses (and dim); a parent shows
+/// `(done/total)` over all its subtasks; a done task outside the Done view
+/// is marked `[x]`.
+pub(crate) fn listing(
+    rows: &[ViewRow],
+    layout: Layout,
+    today: Date,
+    output: &Output,
+) -> Vec<String> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let tasks = || {
+        rows.iter()
+            .flat_map(|row| std::iter::once(&row.task).chain(&row.subtasks))
+    };
+    let has_project = tasks().any(|task| task.project.is_some());
+    let has_tags = tasks().any(|task| !task.tags.is_empty());
+    // Upcoming's date lines give the top-level dates; a DUE column shows
+    // subtasks' own dates when any has one.
+    let subtask_due = layout == Layout::Upcoming
+        && rows
+            .iter()
+            .flat_map(|row| &row.subtasks)
+            .any(|sub| sub.schedule.due().is_some());
+
+    let mut headers = vec!["ID", "PRI"];
+    match layout {
+        Layout::Due => headers.push("DUE"),
+        Layout::Done => headers.push("DONE"),
+        Layout::Upcoming if subtask_due => headers.push("DUE"),
+        Layout::Upcoming => {}
+    }
+    let flex = headers.len();
+    headers.push("TITLE");
+    if has_project {
+        headers.push("PROJECT");
+    }
+    if has_tags {
+        headers.push("TAGS");
+    }
+    let mut right = vec![false; headers.len()];
+    right[0] = true;
+
+    // A row's cells; subtasks leave PROJECT empty (it is always the parent's).
+    let cells = |task: &Task, title: Cell, top: bool| {
+        let mut cells = vec![
+            Cell::plain(task.short_id.get().to_string()),
+            Cell::plain(format::priority(task.priority)),
+        ];
+        match layout {
+            Layout::Due => cells.push(due_cell(task, today)),
+            Layout::Upcoming if subtask_due && !top => cells.push(due_cell(task, today)),
+            Layout::Upcoming if subtask_due => cells.push(Cell::plain("")),
+            Layout::Done => {
+                let done = task.status.completed_at().map_or(String::new(), |at| {
+                    format::done_on(at.to_zoned_datetime(output.tz.clone()).date(), today)
+                });
+                cells.push(Cell::plain(done));
+            }
+            Layout::Upcoming => {}
+        }
+        cells.push(title);
+        if has_project {
+            let project = task.project.as_ref().filter(|_| top);
+            cells.push(Cell::plain(project.map_or("", |p| p.name.as_str())));
+        }
+        if has_tags {
+            cells.push(Cell::plain(format::tags(&task.tags)));
+        }
+        cells
+    };
+
+    let mut lines = Vec::new();
+    let mut heading = None;
+    for row in rows {
+        if layout == Layout::Upcoming {
+            let date = upcoming_date(row);
+            if date != heading {
+                lines.extend(date.map(|date| Line::Heading(date_heading(date, today))));
+                heading = date;
+            }
+        }
+        lines.push(Line::Row(cells(&row.task, row_title(row, layout), true)));
+        for (n, sub) in row.subtasks.iter().enumerate() {
+            let branch = if n + 1 == row.subtasks.len() {
+                '└'
+            } else {
+                '├'
+            };
+            let mark = if sub.status.is_done() { "[x]" } else { "[ ]" };
+            let title = format!("{branch} {mark} {}", sub.title);
+            lines.push(Line::Row(cells(sub, Cell::plain(title), false)));
+        }
+    }
+    Table {
+        headers,
+        right,
+        flex,
+        lines,
+    }
+    .render(output.width, output.color)
+}
+
+/// A task's DUE cell: its due words, red when overdue and yellow when due
+/// today, but never colored once the task is done.
+fn due_cell(task: &Task, today: Date) -> Cell {
+    match task.schedule.due() {
+        None => Cell::plain(""),
+        Some(due) if task.status.is_done() => Cell::plain(format::due(due, today).0),
+        Some(due) => {
+            let (text, paint) = format::due(due, today);
+            Cell::painted(text, paint)
+        }
+    }
+}
+
+/// A top-level row's title cell: `(title)` dim for a context row, `[x]`
+/// before a done task outside the Done view, and ` (done/total)` progress.
+fn row_title(row: &ViewRow, layout: Layout) -> Cell {
+    let task = &row.task;
+    let title = if row.context {
+        format!("({})", task.title)
+    } else if task.status.is_done() && layout != Layout::Done {
+        format!("[x] {}", task.title)
+    } else {
+        task.title.to_string()
+    };
+    let title = match row.subtask_counts {
+        (_, 0) => title,
+        (done, total) => format!("{title} ({done}/{total})"),
+    };
+    let paint = if row.context {
+        Paint::Dim
+    } else {
+        Paint::Plain
+    };
+    Cell::painted(title, paint)
+}
+
+/// The date an Upcoming row is listed under: its due date, or for a context
+/// row the earliest due date of its subtasks.
+fn upcoming_date(row: &ViewRow) -> Option<Date> {
+    if row.context {
+        row.subtasks
+            .iter()
+            .filter_map(|sub| sub.schedule.due())
+            .min()
+    } else {
+        row.task.schedule.due()
+    }
+}
+
+/// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027`.
+fn date_heading(date: Date, today: Date) -> String {
+    let mut text = format!("{} {}", date.strftime("%a"), format::date(date, today));
+    if today.tomorrow().is_ok_and(|tomorrow| tomorrow == date) {
+        text.push_str(" (tomorrow)");
+    }
+    text
+}
+
+/// The lines of `fdo show`: the ID and title, labeled fields (left out when
+/// empty), the subtasks, and the notes after a blank line.
+pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<String> {
+    let task = &detail.task;
+    let done = task.status.is_done();
+    let mut lines = vec![format!("{}  {}", task.short_id.get(), task.title)];
+    field(&mut lines, "Status", if done { "done" } else { "open" });
+    if let Some(project) = &task.project {
+        field(&mut lines, "Project", project.name.as_str());
+    }
+    if let Some(parent) = &detail.parent {
+        field(
+            &mut lines,
+            "Parent",
+            &format!("{} {}", parent.short_id.get(), parent.title),
+        );
+    }
+    if !task.tags.is_empty() {
+        field(&mut lines, "Tags", &format::tags(&task.tags));
+    }
+    if let Some(priority) = task.priority {
+        let name = match priority {
+            Priority::High => "high",
+            Priority::Med => "med",
+            Priority::Low => "low",
+        };
+        field(&mut lines, "Priority", name);
+    }
+    if let Some(due) = task.schedule.due() {
+        field(&mut lines, "Due", &due_in_detail(due, today, done));
+    }
+    if let Some(recurrence) = task.schedule.recurrence() {
+        let from = format::date(recurrence.anchor, today);
+        let words = repeat_words(recurrence.rule);
+        field(&mut lines, "Repeats", &format!("{words}, from {from}"));
+    }
+    if !detail.subtasks.is_empty() {
+        let finished = detail
+            .subtasks
+            .iter()
+            .filter(|s| s.status.is_done())
+            .count();
+        let summary = format!("{finished}/{} done", detail.subtasks.len());
+        field(&mut lines, "Subtasks", &summary);
+        for sub in &detail.subtasks {
+            let mark = if sub.status.is_done() { "[x]" } else { "[ ]" };
+            let due = sub
+                .schedule
+                .due()
+                .map(|due| format!("  {}", format::due(due, today).0))
+                .unwrap_or_default();
+            lines.push(format!(
+                "      {} {mark} {}{due}",
+                sub.short_id.get(),
+                sub.title
+            ));
+        }
+    }
+    field(&mut lines, "Created", &time(task.created_at, today, tz));
+    if let Some(at) = task.status.completed_at() {
+        field(&mut lines, "Completed", &time(at, today, tz));
+    }
+    if let Some(notes) = &task.notes {
+        lines.push(String::new());
+        // `lines` drops CR LF line endings too; a lone CR is escaped.
+        lines.extend(notes.lines().map(escape_controls));
+    }
+    lines
+}
+
+/// One `fdo show` field: `    Status     open`.
+fn field(lines: &mut Vec<String>, label: &str, value: &str) {
+    lines.push(format!("    {label:<10} {value}"));
+}
+
+/// `Oct 04 (5 days overdue)`, `(today)`, `(tomorrow)`, `(in 3 days)`; just
+/// the date for a done task.
+fn due_in_detail(due: Date, today: Date, done: bool) -> String {
+    let date = format::date(due, today);
+    if done {
+        return date;
+    }
+    let days = (due - today).get_days();
+    let when = match days {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        -1 => "1 day overdue".to_string(),
+        n if n < 0 => format!("{} days overdue", -n),
+        n => format!("in {n} days"),
+    };
+    format!("{date} ({when})")
+}
+
+/// `every day`, `every 2 weeks`, `every weekday`, `every mon, thu`.
+fn repeat_words(rule: RecurRule) -> String {
+    match rule {
+        RecurRule::Every(interval) => {
+            let unit = match interval.unit() {
+                Unit::Day => "day",
+                Unit::Week => "week",
+                Unit::Month => "month",
+                Unit::Year => "year",
+            };
+            match interval.count() {
+                1 => format!("every {unit}"),
+                n => format!("every {n} {unit}s"),
+            }
+        }
+        RecurRule::On(days) if days == WeekdaySet::WEEKDAYS => "every weekday".to_string(),
+        RecurRule::On(_) => format!("every {}", rule.to_string().replace(',', ", ")),
+    }
+}
+
+/// A timestamp in `tz`: `Oct 09 10:00` (with the year when not this year).
+fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone) -> String {
+    let local = at.to_zoned_datetime(tz.clone());
+    format!(
+        "{} {}",
+        format::date(local.date(), today),
+        local.strftime("%H:%M")
+    )
+}
+
+/// Notes as written, except control and invisible formatting characters
+/// (other than newline and tab), shown as `\u{1b}` so they can't move the
+/// cursor, recolor the terminal or hide text.
+fn escape_controls(text: &str) -> String {
+    let hidden = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{2060}' | '\u{FEFF}'
+            )
+    };
+    text.chars()
+        .map(|c| {
+            if hidden(c) {
+                format!("\\u{{{:x}}}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// `name  count` lines, names padded, counts right-aligned.
+pub(crate) fn counted(names: impl Iterator<Item = (String, usize)>) -> Vec<String> {
+    let names: Vec<(String, String)> = names.map(|(name, n)| (name, n.to_string())).collect();
+    let name_width = names.iter().map(|(name, _)| format::width(name)).max();
+    let count_width = names.iter().map(|(_, n)| n.len()).max();
+    let (Some(name_width), Some(count_width)) = (name_width, count_width) else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .map(|(name, n)| {
+            let pad = " ".repeat(name_width - format::width(name));
+            format!("{name}{pad}  {n:>count_width$}")
+        })
+        .collect()
 }

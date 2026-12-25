@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::model::ShortId;
 
@@ -23,8 +23,36 @@ pub(crate) struct Cli {
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        help = "Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never"
+    )]
+    pub color: ColorChoice,
+
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// `--color`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ColorChoice {
+    Auto,
+    Always,
+    Never,
+}
+
+/// `--view` of `fdo list`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ViewArg {
+    Today,
+    Upcoming,
+    Inbox,
+    All,
+    Done,
 }
 
 /// The subcommands.
@@ -78,6 +106,64 @@ pub(crate) enum Command {
         force: bool,
     },
 
+    /// List tasks
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(
+            value_name = "FILTER",
+            allow_hyphen_values = true,
+            help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
+        )]
+        filter: Vec<String>,
+
+        /// Which view to list
+        #[arg(long, value_enum, default_value_t = ViewArg::All)]
+        view: ViewArg,
+    },
+
+    /// List open tasks due today or earlier (list --view today)
+    Today {
+        #[arg(
+            value_name = "FILTER",
+            allow_hyphen_values = true,
+            help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
+        )]
+        filter: Vec<String>,
+    },
+
+    /// List open tasks due after today, by date (list --view upcoming)
+    Upcoming {
+        #[arg(
+            value_name = "FILTER",
+            allow_hyphen_values = true,
+            help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
+        )]
+        filter: Vec<String>,
+    },
+
+    /// List open top-level tasks with no project (list --view inbox)
+    Inbox {
+        #[arg(
+            value_name = "FILTER",
+            allow_hyphen_values = true,
+            help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
+        )]
+        filter: Vec<String>,
+    },
+
+    /// Show one task in full: fields, subtasks and notes
+    Show {
+        /// The task ID, e.g. 12
+        #[arg(value_name = "ID", value_parser = parse_id)]
+        id: ShortId,
+    },
+
+    /// List projects with open tasks, and how many
+    Projects,
+
+    /// List tags with open tasks, and how many
+    Tags,
+
     /// Undo the last change
     Undo,
 }
@@ -105,6 +191,27 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("fdo").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn filter_words_may_start_with_a_hyphen() {
+        let filter = |args: &[&str]| match parse(args).unwrap().command {
+            Some(Command::List { filter, .. } | Command::Today { filter }) => filter,
+            other => panic!("{args:?}: {other:?}"),
+        };
+        assert_eq!(filter(&["list", "@work", "-old"]), ["@work", "-old"]);
+        assert_eq!(filter(&["list", "--view", "done", "-old"]), ["-old"]);
+        assert_eq!(filter(&["today", "-old", "@work"]), ["-old", "@work"]);
+        // Once the words start, everything after them is a word: options go
+        // first (`list` refuses words that look like options).
+        assert_eq!(
+            filter(&["list", "-old", "--view", "done"]),
+            ["-old", "--view", "done"]
+        );
     }
 
     #[test]

@@ -1,0 +1,11 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+ ID  PRI  DUE     TITLE               PROJECT  TAGS
+  1  !!!  [31mOct 04[0m  Fix login bug       work     +backend
+  2       [33mtoday[0m   Write tests (1/2)   work
+  3               ├ [x] unit
+  4       Oct 15  └ [ ] integration
+  6               [2m(Plan trip) (0/1)[0m
+  7       [33mtoday[0m   └ [ ] book flights

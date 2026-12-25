@@ -1,0 +1,13 @@
+---
+source: src/cli/commands.rs
+expression: out
+---
+ ID  PRI  DUE       TITLE                PROJECT
+Mon Oct 12
+  1                 Weekly report (0/2)  work
+  2       tomorrow  ├ [ ] draft
+  3                 └ [ ] send
+Tue Oct 20
+  4                 (Plan trip) (0/2)    home
+  5       Oct 20    ├ [ ] book flights
+  6       Oct 25    └ [ ] pack

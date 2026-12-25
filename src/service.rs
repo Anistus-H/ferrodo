@@ -24,7 +24,7 @@ mod views;
 pub use complete::{CompleteReport, NextInstance, ReopenReport};
 pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
-pub use views::{View, ViewRow};
+pub use views::{TaskDetail, View, ViewRow};
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +123,13 @@ impl TaskService {
             w.set_description(format!("add {}", short_id.get()));
             Ok(task)
         })
+    }
+
+    /// Today's date by the service's clock, so listings can say "today" and
+    /// "overdue" by the same day the service uses.
+    #[must_use]
+    pub fn today(&self) -> jiff::civil::Date {
+        self.clock.today()
     }
 
     /// Undoes the last operation, made here or by another `fdo`. Returns its
@@ -337,6 +344,43 @@ mod tests {
     use super::*;
     use crate::model::{Priority, Schedule, TagName};
     use crate::parse::parse_rule;
+
+    #[test]
+    fn show_returns_the_family() {
+        let (_tmp, mut service) = service();
+        let parent = add(&mut service, "Parent");
+        let first = add_under(&mut service, "first", 1).unwrap();
+        add_under(&mut service, "gone", 1).unwrap();
+        service.delete(&[ShortId::new(3).unwrap()], false).unwrap();
+        let one = |n| ShortId::new(n).unwrap();
+        let child = service.show(one(2)).unwrap();
+        assert_eq!(child.task, first);
+        assert_eq!(child.parent, Some(parent.clone()));
+        assert_eq!(child.subtasks, vec![]);
+        let top = service.show(one(1)).unwrap();
+        assert_eq!((top.task, top.parent), (parent, None));
+        assert_eq!(top.subtasks, vec![first]);
+    }
+
+    #[test]
+    fn show_unknown_or_deleted() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "a");
+        service.delete(&[ShortId::new(1).unwrap()], false).unwrap();
+        for id in [1, 99] {
+            let err = service.show(ShortId::new(id).unwrap()).unwrap_err();
+            assert!(
+                matches!(err, Error::TaskNotFound { id: n } if n == id),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn today_is_the_clock_s() {
+        let (_tmp, service) = service();
+        assert_eq!(service.today(), d("2026-10-09"));
+    }
 
     #[test]
     fn add_returns_the_saved_task() {
