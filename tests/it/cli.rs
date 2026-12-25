@@ -316,3 +316,38 @@ fn edit_from_the_shell() {
     assert!(shown.contains("Priority   high"), "{shown}");
     assert!(!shown.contains("+x"), "{shown}");
 }
+
+#[test]
+fn project_rename_then_list() {
+    let home = Home::new();
+    home.fdo().args(["add", "a @work"]).assert().success();
+    home.fdo()
+        .args(["project", "rename", "work", "job"])
+        .assert()
+        .success()
+        .stdout("renamed project work to job (1 task)\n");
+    let listed = stdout_of(home.fdo().args(["list", "@job"]));
+    assert!(listed.contains(" a "), "{listed}");
+    home.fdo()
+        .args(["list", "@work"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("no tasks\n");
+}
+
+#[test]
+fn tag_merge_then_undo() {
+    let home = Home::new();
+    home.fdo().args(["add", "a +bug"]).assert().success();
+    home.fdo().args(["add", "b +defect"]).assert().success();
+    home.fdo()
+        .args(["tag", "rename", "bug", "defect"])
+        .assert()
+        .success()
+        .stdout("merged tag bug into defect (1 task moved)\n");
+    home.fdo().arg("undo").assert().success();
+    let tags = stdout_of(home.fdo().arg("tags"));
+    assert!(tags.contains("+bug"), "{tags}");
+    assert!(tags.contains("+defect"), "{tags}");
+}

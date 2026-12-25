@@ -232,8 +232,35 @@ pub(crate) enum Command {
         json: bool,
     },
 
+    /// Rename projects
+    Project {
+        #[command(subcommand)]
+        action: NameAction,
+    },
+
+    /// Rename tags
+    Tag {
+        #[command(subcommand)]
+        action: NameAction,
+    },
+
     /// Undo the last change
     Undo,
+}
+
+/// What `fdo project` and `fdo tag` do.
+#[derive(Debug, Subcommand)]
+pub(crate) enum NameAction {
+    /// Rename it; if NEW already exists, the two are merged (undoable)
+    Rename {
+        /// The current name
+        #[arg(value_name = "OLD")]
+        old: String,
+
+        /// The new name
+        #[arg(value_name = "NEW")]
+        new: String,
+    },
 }
 
 /// Reads a task ID written as a bare number (`12`).
