@@ -3,6 +3,7 @@
 
 mod args;
 mod commands;
+mod editor;
 mod format;
 mod output;
 mod table;
@@ -55,6 +56,7 @@ pub fn main() -> Result<()> {
         command,
         &mut service,
         &output,
+        &editor::ShellEditor::from_env(),
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     )

@@ -8,13 +8,30 @@ use jiff::tz::TimeZone;
 use super::format;
 use super::table::{Cell, Line, Paint, Table};
 use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
-use crate::service::{CompleteReport, DeleteReport, ReopenReport, TaskDetail, ViewRow};
+use crate::service::{CompleteReport, DeleteReport, EditReport, ReopenReport, TaskDetail, ViewRow};
 
 use super::commands::Output;
 
 /// `added 12: Fix login bug`
 pub(crate) fn added(task: &Task) -> String {
     format!("added {}: {}", task.short_id.get(), task.title)
+}
+
+/// `edited 12`, `edited 4 (subtasks 5 6 moved with it)`, or `12 unchanged`.
+pub(crate) fn edited(report: &EditReport) -> String {
+    let id = report.task.short_id.get();
+    if !report.changed {
+        return format!("{id} unchanged");
+    }
+    if report.subtasks_moved.is_empty() {
+        return format!("edited {id}");
+    }
+    let moved: Vec<String> = report
+        .subtasks_moved
+        .iter()
+        .map(|sub| sub.get().to_string())
+        .collect();
+    format!("edited {id} (subtasks {} moved with it)", moved.join(" "))
 }
 
 /// `undid: complete 12`, or `nothing to undo`.
