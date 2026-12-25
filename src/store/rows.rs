@@ -5,8 +5,8 @@
 //! Reading is strict: a value this code would not have written becomes
 //! [`Error::BadRow`] naming the table, row and column.
 
+use jiff::Timestamp;
 use jiff::civil::Date;
-use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -14,15 +14,8 @@ use crate::model::{
     TaskId, Title,
 };
 
-/// A timestamp as stored: UTC, truncated to milliseconds.
-pub(super) fn timestamp_text(t: Timestamp) -> String {
-    let millis = TimestampRound::new()
-        .smallest(Unit::Millisecond)
-        .mode(RoundMode::Trunc);
-    // Truncating to a coarser unit cannot overflow.
-    let t = t.round(millis).unwrap_or(t);
-    t.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
-}
+/// A timestamp as stored (shared with the JSON output).
+pub(super) use crate::model::timestamp_text;
 
 /// Reads a timestamp in exactly the form [`timestamp_text`] writes
 /// (`YYYY-MM-DDTHH:MM:SS.sssZ`, UTC), so anything else is refused.
