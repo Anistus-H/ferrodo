@@ -84,6 +84,16 @@ pub enum Error {
     #[error("cannot find a data directory for the database")]
     NoDataDir,
 
+    /// The notes editor could not be found, could not be started, failed,
+    /// or saved something that is not text. Nothing was changed.
+    #[error("{reason}")]
+    Editor {
+        /// What went wrong.
+        reason: String,
+        /// What to do about it, if there is something.
+        hint: Option<&'static str>,
+    },
+
     /// A stored value cannot be read, for example a due date that is not a
     /// date. Only possible if the file was edited by another tool.
     #[error("invalid {column} in {table} row {}", shown(.key))]
@@ -191,6 +201,7 @@ impl Error {
             | Self::NotFerrodoDatabase { .. }
             | Self::DatabaseBusy
             | Self::NoDataDir
+            | Self::Editor { .. }
             | Self::BadRow { .. } => 1,
             Self::InvalidToken { .. }
             | Self::EmptyTitle
@@ -211,7 +222,7 @@ impl Error {
                 Some(expected)
             }
             Self::Refused { hint, .. } => Some(hint),
-            Self::NotAllowed { hint, .. } => *hint,
+            Self::NotAllowed { hint, .. } | Self::Editor { hint, .. } => *hint,
             Self::MultipleTokens { .. } => Some("keep only one"),
             Self::DatabaseBusy => Some("another fdo is writing; try again"),
             Self::NoDataDir => Some("use --db or set FERRODO_DB"),

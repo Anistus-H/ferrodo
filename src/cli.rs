@@ -3,6 +3,9 @@
 
 mod args;
 mod commands;
+// Wired into the commands with `fdo note` (PR 5.4, Task 3).
+#[allow(dead_code)]
+mod editor;
 mod format;
 mod output;
 mod table;
