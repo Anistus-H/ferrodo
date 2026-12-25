@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use super::args::{Command, ViewArg};
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
+use crate::exchange::TaskJson;
 use crate::service::{AddOptions, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
@@ -41,15 +42,17 @@ pub(crate) fn execute(
     err: &mut impl Write,
 ) -> Result<()> {
     let lines = match command {
-        Command::List { filter, view } => return list(service, view, &filter, output, out, err),
-        Command::Today { filter } => {
-            return list(service, ViewArg::Today, &filter, output, out, err);
+        Command::List { filter, view, json } => {
+            return list(service, view, &filter, json, output, out, err);
         }
-        Command::Upcoming { filter } => {
-            return list(service, ViewArg::Upcoming, &filter, output, out, err);
+        Command::Today { filter, json } => {
+            return list(service, ViewArg::Today, &filter, json, output, out, err);
         }
-        Command::Inbox { filter } => {
-            return list(service, ViewArg::Inbox, &filter, output, out, err);
+        Command::Upcoming { filter, json } => {
+            return list(service, ViewArg::Upcoming, &filter, json, output, out, err);
+        }
+        Command::Inbox { filter, json } => {
+            return list(service, ViewArg::Inbox, &filter, json, output, out, err);
         }
         Command::Add { text, parent, note } => {
             let options = AddOptions {
@@ -61,8 +64,11 @@ pub(crate) fn execute(
         Command::Done { ids, force } => output::completed(&service.complete(&ids, force)?, &ids),
         Command::Reopen { ids } => output::reopened(&service.reopen(&ids)?, &ids),
         Command::Delete { ids, force } => output::deleted(&service.delete(&ids, force)?),
-        Command::Show { id } => {
+        Command::Show { id, json } => {
             let detail = service.show(id)?;
+            if json {
+                return print_json(out, &TaskJson::new(&detail.task, false, &detail.subtasks));
+            }
             let lines = output::detail(&detail, service.today(), &output.tz);
             return print(out, &lines, "cannot write the output");
         }
@@ -88,11 +94,12 @@ pub(crate) fn execute(
     print(out, &lines, SAVED)
 }
 
-/// `fdo list` and its shortcuts.
+/// `fdo list` and its shortcuts: a table, or JSON with `json`.
 fn list(
     service: &mut TaskService,
     view: ViewArg,
     filter: &[String],
+    json: bool,
     output: &Output,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -113,6 +120,13 @@ fn list(
         });
     }
     let rows = service.view(&view, &filter.join(" "))?;
+    if json {
+        let tasks: Vec<TaskJson> = rows
+            .iter()
+            .map(|row| TaskJson::new(&row.task, row.context, &row.subtasks))
+            .collect();
+        return print_json(out, &tasks);
+    }
     let lines = output::listing(&rows, layout, service.today(), output);
     if lines.is_empty() {
         note(err, output, "no tasks");
@@ -166,6 +180,16 @@ fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
         }),
         Ok(()) => Ok(()),
     }
+}
+
+/// Writes `value` as pretty-printed JSON and a newline, like [`print`].
+fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
+    const CONTEXT: &str = "cannot write the output";
+    let text = serde_json::to_string_pretty(value).map_err(|e| Error::Io {
+        context: CONTEXT.to_string(),
+        source: std::io::Error::other(e),
+    })?;
+    print(out, &[text], CONTEXT)
 }
 
 #[cfg(test)]
@@ -901,5 +925,163 @@ mod tests {
             listed(&mut s, &["tags"]),
             (String::new(), "no tags\n".to_string())
         );
+    }
+
+    // ---- json -------------------------------------------------------------
+
+    /// `out` parsed as JSON.
+    fn json(out: &str) -> serde_json::Value {
+        serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"))
+    }
+
+    /// `out` with each quoted ULID replaced by `id-N`, numbered by first
+    /// appearance: new IDs have a random part, so snapshots can't hold them,
+    /// but which `parent_id` points at which task stays visible.
+    fn stable_ids(out: &str) -> String {
+        let is_ulid = |text: &str| {
+            text.len() == 26
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        let mut result = String::new();
+        let mut rest = out;
+        while let Some(quote) = rest.find('"') {
+            result.push_str(&rest[..=quote]);
+            rest = &rest[quote + 1..];
+            if let Some(ulid) = rest
+                .get(..26)
+                .filter(|t| is_ulid(t) && rest[26..].starts_with('"'))
+            {
+                let n = seen.iter().position(|s| *s == ulid).unwrap_or_else(|| {
+                    seen.push(ulid);
+                    seen.len() - 1
+                });
+                result.push_str("id-");
+                result.push_str(&(n + 1).to_string());
+                rest = &rest[27..];
+                result.push('"');
+            }
+        }
+        result.push_str(rest);
+        result
+    }
+
+    #[test]
+    fn stable_ids_numbers_ulids() {
+        let out = "{\"id\": \"01M4G1NXBVD3THJZE78AGK0D8D\", \"title\": \"ABC\", \
+                   \"parent_id\": \"01M4G1NXBVJBBK92E1KZ697NCM\", \
+                   \"other\": \"01M4G1NXBVD3THJZE78AGK0D8D\"}";
+        assert_eq!(
+            stable_ids(out),
+            "{\"id\": \"id-1\", \"title\": \"ABC\", \"parent_id\": \"id-2\", \"other\": \"id-1\"}"
+        );
+    }
+
+    #[test]
+    fn list_json() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (out, err) = listed(&mut s, &["list", "--json"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        assert_eq!(err, "");
+        let value = json(&out);
+        let rows = value.as_array().unwrap();
+        assert_eq!(rows.len(), 3, "{out}");
+        let parent = rows.iter().find(|r| r["short_id"] == 2).unwrap();
+        assert_eq!(parent["subtasks"].as_array().unwrap().len(), 2, "{out}");
+        assert!(out.ends_with("]\n"), "{out}");
+    }
+
+    #[test]
+    fn upcoming_json_with_context() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Plan trip @home"]);
+        ok(
+            &mut s,
+            &["add", "book flights due:2026-10-20", "--parent", "1"],
+        );
+        let (out, _) = listed(&mut s, &["upcoming", "--json"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        let value = json(&out);
+        assert_eq!(value.as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(value[0]["context"], true, "{out}");
+        assert_eq!(value[0]["subtasks"][0]["title"], "book flights", "{out}");
+        assert!(!out.contains("Tue Oct 20"), "no date lines: {out}");
+    }
+
+    #[test]
+    fn show_json() {
+        let (_tmp, mut s) = service();
+        ok(
+            &mut s,
+            &[
+                "add",
+                "Standup every:week due:today",
+                "--note",
+                "agenda\nfirst",
+            ],
+        );
+        ok(&mut s, &["add", "notes", "--parent", "1"]);
+        ok(&mut s, &["add", "agenda due:2026-10-08", "--parent", "1"]);
+        ok(&mut s, &["done", "2"]);
+        let (out, _) = listed(&mut s, &["show", "--json", "1"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        let value = json(&out);
+        assert!(value.is_object(), "{out}");
+        assert_eq!(value["recurrence"]["rule"], "1w", "{out}");
+        assert_eq!(value["subtasks"].as_array().unwrap().len(), 2, "{out}");
+    }
+
+    #[test]
+    fn an_empty_json_listing_is_brackets() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let empty = ("[]\n".to_string(), String::new());
+        assert_eq!(listed(&mut s, &["list", "--json", "@nope"]), empty);
+        assert_eq!(listed(&mut s, &["-q", "today", "--json"]), empty);
+    }
+
+    #[test]
+    fn json_keeps_text_exact() {
+        let (_tmp, mut s) = service();
+        let note = "say \"hi\"\n\ttab \u{1b}[31m 👍";
+        ok(&mut s, &["add", "Café \"quoted\" 👍", "--note", note]);
+        let (out, _) = listed(&mut s, &["list", "--json"]);
+        let value = json(&out);
+        assert_eq!(value[0]["notes"], note, "{out}");
+        assert_eq!(value[0]["title"], "Café \"quoted\" 👍", "{out}");
+        assert!(!out.contains("\\u{1b}"), "{out}");
+        assert!(
+            !out.contains('\u{1b}'),
+            "a raw ESC is escaped by JSON: {out}"
+        );
+    }
+
+    #[test]
+    fn json_after_filter_words_is_refused() {
+        let (_tmp, mut s) = service();
+        let (result, out) = run(&mut s, &["today", "@work", "--json"]);
+        let err = result.unwrap_err();
+        assert_eq!(err.to_string(), "options go before the filter words");
+        assert_eq!(err.exit_code(), 2);
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn a_closed_pipe_is_not_an_error_for_json() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let mut out = Failing(std::io::ErrorKind::BrokenPipe);
+        run_into(&mut s, &["list", "--json"], &mut out).unwrap();
+    }
+
+    #[test]
+    fn show_json_unknown_task() {
+        let (_tmp, mut s) = service();
+        let (result, out) = run(&mut s, &["show", "--json", "99"]);
+        assert_eq!(result.unwrap_err().exit_code(), 3);
+        assert_eq!(out, "");
     }
 }

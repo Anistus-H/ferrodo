@@ -119,6 +119,9 @@ pub(crate) enum Command {
         /// Which view to list
         #[arg(long, value_enum, default_value_t = ViewArg::All)]
         view: ViewArg,
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
     },
 
     /// List open tasks due today or earlier (list --view today)
@@ -129,6 +132,9 @@ pub(crate) enum Command {
             help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
         )]
         filter: Vec<String>,
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
     },
 
     /// List open tasks due after today, by date (list --view upcoming)
@@ -139,6 +145,9 @@ pub(crate) enum Command {
             help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
         )]
         filter: Vec<String>,
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
     },
 
     /// List open top-level tasks with no project (list --view inbox)
@@ -149,6 +158,9 @@ pub(crate) enum Command {
             help = "Filter words, e.g. @work +urgent -old p:h by:fri is:done text (options go first)"
         )]
         filter: Vec<String>,
+        /// Print JSON instead of a table
+        #[arg(long)]
+        json: bool,
     },
 
     /// Show one task in full: fields, subtasks and notes
@@ -156,6 +168,9 @@ pub(crate) enum Command {
         /// The task ID, e.g. 12
         #[arg(value_name = "ID", value_parser = parse_id)]
         id: ShortId,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
     },
 
     /// List projects with open tasks, and how many
@@ -200,7 +215,7 @@ mod tests {
     #[test]
     fn filter_words_may_start_with_a_hyphen() {
         let filter = |args: &[&str]| match parse(args).unwrap().command {
-            Some(Command::List { filter, .. } | Command::Today { filter }) => filter,
+            Some(Command::List { filter, .. } | Command::Today { filter, .. }) => filter,
             other => panic!("{args:?}: {other:?}"),
         };
         assert_eq!(filter(&["list", "@work", "-old"]), ["@work", "-old"]);
