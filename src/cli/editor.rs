@@ -129,7 +129,7 @@ pub(crate) fn resolve(
         if let Some(value) = value.filter(|value| !value.is_empty()) {
             return value.to_str().map(str::to_string).ok_or(Error::Editor {
                 reason: format!("{var} is not valid UTF-8"),
-                hint: Some("check $VISUAL or $EDITOR"),
+                hint: Some("check $VISUAL or $EDITOR".to_string()),
             });
         }
     }
@@ -142,7 +142,7 @@ pub(crate) fn resolve(
         .map(str::to_string)
         .ok_or(Error::Editor {
             reason: "no editor found".to_string(),
-            hint: Some("set $VISUAL or $EDITOR"),
+            hint: Some("set $VISUAL or $EDITOR".to_string()),
         })
 }
 
@@ -168,7 +168,7 @@ impl NoteEditor for ShellEditor {
         })?;
         let cannot_run = || Error::Editor {
             reason: format!("cannot run the editor \"{command}\""),
-            hint: Some("check $VISUAL or $EDITOR"),
+            hint: Some("check $VISUAL or $EDITOR".to_string()),
         };
         // `"$@"` passes the file as one argument, after whatever arguments
         // the command itself has.
@@ -198,10 +198,14 @@ impl NoteEditor for ShellEditor {
         if bytes == written.as_bytes() {
             return Ok(None);
         }
-        let text = String::from_utf8(bytes).map_err(|_| Error::Editor {
-            reason: "the notes are not valid UTF-8; nothing was changed".to_string(),
-            hint: None,
-        })?;
+        let Ok(text) = String::from_utf8(bytes) else {
+            // Keep what the user typed; they can fix the encoding.
+            let kept = file.keep().ok();
+            return Err(Error::Editor {
+                reason: "the notes are not valid UTF-8; nothing was changed".to_string(),
+                hint: kept.map(|path| format!("your notes are saved in {}", path.display())),
+            });
+        };
         Ok(Some(Draft {
             text: text.trim_end().to_string(),
             file: Some(file),
@@ -352,6 +356,17 @@ mod tests {
             err.to_string(),
             "the notes are not valid UTF-8; nothing was changed"
         );
+    }
+
+    #[test]
+    fn invalid_utf8_keeps_the_file() {
+        let err = edited(r"printf 'long typing \377' >", "").unwrap_err();
+        let hint = err.hint().unwrap_or_else(|| panic!("no hint: {err}"));
+        let path = hint
+            .strip_prefix("your notes are saved in ")
+            .unwrap_or_else(|| panic!("{hint}"));
+        assert_eq!(std::fs::read(path).unwrap(), b"long typing \xff");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

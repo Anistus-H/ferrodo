@@ -14,7 +14,7 @@ use super::output::{self, Layout};
 use crate::error::{Error, Result};
 use crate::exchange::{ProjectJson, TagJson, TaskJson};
 use crate::model::ShortId;
-use crate::parse::{Change, parse_edit, parse_title};
+use crate::parse::{Change, parse_edit, parse_quick_add, parse_title};
 use crate::service::{AddOptions, EditOptions, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
@@ -198,6 +198,12 @@ fn add(
     err: &mut impl Write,
 ) -> Result<String> {
     let draft = if edit_note {
+        // Fail before the editor opens on what would fail after it: a typo
+        // in the task text, or an unknown parent.
+        parse_quick_add(text, service.today())?;
+        if let Some(parent) = options.parent {
+            service.show(parent)?;
+        }
         editor.edit("", "new")?
     } else {
         None
@@ -254,10 +260,13 @@ fn edit(
     let modifiers = modifiers.join(" ");
     let draft = if edit_note {
         // Fail before the editor opens on what would fail after it: a typo
-        // in the changes or the title, or an unknown task.
+        // in the changes or the title, an unknown task or parent.
         parse_edit(&modifiers, service.today())?;
         title.as_deref().map(parse_title).transpose()?;
         let current = service.show(id)?.task.notes.unwrap_or_default();
+        if let Change::Set(parent) = parent {
+            service.show(parent)?;
+        }
         editor.edit(&current, &id.to_string())?
     } else {
         None
@@ -1731,5 +1740,22 @@ mod tests {
     fn note_and_edit_note_conflict_on_add() {
         assert!(Cli::try_parse_from(["fdo", "add", "a", "--edit-note"]).is_ok());
         assert!(Cli::try_parse_from(["fdo", "add", "a", "--note", "x", "--edit-note"]).is_err());
+    }
+
+    #[test]
+    fn bad_add_input_fails_before_the_editor() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let editor = FakeEditor::new(Reply::Text("lost"));
+        for (args, code) in [
+            (&["add", "--edit-note", "Fix bug due:tomorow"][..], 2),
+            (&["add", "--edit-note", "--parent", "99", "x"], 3),
+            (&["edit", "1", "--edit-note", "--parent", "99"], 3),
+        ] {
+            let (result, _) = with_editor(&mut s, args, &editor);
+            assert_eq!(result.unwrap_err().exit_code(), code, "{args:?}");
+        }
+        assert_eq!(editor.calls(), Vec::<(String, String)>::new());
+        assert_eq!(by_short_id(&mut s, 2), None);
     }
 }

@@ -91,7 +91,7 @@ pub enum Error {
         /// What went wrong.
         reason: String,
         /// What to do about it, if there is something.
-        hint: Option<&'static str>,
+        hint: Option<String>,
     },
 
     /// A stored value cannot be read, for example a due date that is not a
@@ -222,7 +222,8 @@ impl Error {
                 Some(expected)
             }
             Self::Refused { hint, .. } => Some(hint),
-            Self::NotAllowed { hint, .. } | Self::Editor { hint, .. } => *hint,
+            Self::NotAllowed { hint, .. } => *hint,
+            Self::Editor { hint, .. } => hint.as_deref(),
             Self::MultipleTokens { .. } => Some("keep only one"),
             Self::DatabaseBusy => Some("another fdo is writing; try again"),
             Self::NoDataDir => Some("use --db or set FERRODO_DB"),
