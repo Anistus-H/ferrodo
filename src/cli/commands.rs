@@ -8,12 +8,13 @@ use std::io::Write;
 use jiff::tz::TimeZone;
 
 use super::args::{Command, ViewArg};
+use super::editor::{Draft, NoteEditor};
 use super::format;
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
 use crate::exchange::{ProjectJson, TagJson, TaskJson};
 use crate::model::ShortId;
-use crate::parse::Change;
+use crate::parse::{Change, parse_edit, parse_title};
 use crate::service::{AddOptions, EditOptions, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
@@ -41,6 +42,7 @@ pub(crate) fn execute(
     command: Command,
     service: &mut TaskService,
     output: &Output,
+    editor: &dyn NoteEditor,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<()> {
@@ -57,12 +59,35 @@ pub(crate) fn execute(
         Command::Inbox { filter, json } => {
             return list(service, ViewArg::Inbox, &filter, json, output, out, err);
         }
-        Command::Add { text, parent, note } => {
+        Command::Add {
+            text,
+            parent,
+            note,
+            edit_note,
+        } => {
             let options = AddOptions {
                 notes: note,
                 parent,
             };
-            vec![output::added(&service.add(&text.join(" "), options)?)]
+            vec![add(
+                service,
+                &text.join(" "),
+                options,
+                edit_note,
+                editor,
+                err,
+            )?]
+        }
+        Command::Note { id } => {
+            let request = EditRequest {
+                id,
+                modifiers: Vec::new(),
+                title: None,
+                note: None,
+                edit_note: true,
+                parent: Change::Keep,
+            };
+            vec![edit(service, request, editor, err)?]
         }
         Command::Edit {
             id,
@@ -78,9 +103,15 @@ pub(crate) fn execute(
                 (None, true) => Change::Clear,
                 (None, false) => Change::Keep,
             };
-            vec![edit(
-                service, id, &modifiers, title, note, edit_note, parent,
-            )?]
+            let request = EditRequest {
+                id,
+                modifiers,
+                title,
+                note,
+                edit_note,
+                parent,
+            };
+            vec![edit(service, request, editor, err)?]
         }
         Command::Done { ids, force } => output::completed(&service.complete(&ids, force)?, &ids),
         Command::Reopen { ids } => output::reopened(&service.reopen(&ids)?, &ids),
@@ -93,32 +124,8 @@ pub(crate) fn execute(
             let lines = output::detail(&detail, service.today(), &output.tz);
             return print(out, &lines, "cannot write the output");
         }
-        Command::Projects { json } => {
-            let projects = service.projects()?;
-            if json {
-                let projects: Vec<ProjectJson> = projects
-                    .iter()
-                    .map(|(project, n)| ProjectJson::new(project, *n))
-                    .collect();
-                return print_json(out, &projects);
-            }
-            let names = projects
-                .iter()
-                .map(|(project, n)| (project.name.as_str().to_string(), *n));
-            return counts(&output::counted(names), "no projects", output, out, err);
-        }
-        Command::Tags { json } => {
-            let names = service.tags()?;
-            if json {
-                let tags: Vec<TagJson> =
-                    names.iter().map(|(tag, n)| TagJson::new(tag, *n)).collect();
-                return print_json(out, &tags);
-            }
-            let names = names
-                .iter()
-                .map(|(name, n)| (format!("+{}", name.as_str()), *n));
-            return counts(&output::counted(names), "no tags", output, out, err);
-        }
+        Command::Projects { json } => return projects(service, json, output, out, err),
+        Command::Tags { json } => return tags(service, json, output, out, err),
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
     };
     if output.quiet {
@@ -180,18 +187,56 @@ fn options_first(words: &[String], reason: &str, example: &'static str) -> Resul
     Ok(())
 }
 
-/// `fdo edit`.
-fn edit(
+/// `fdo add`, with the notes from the editor when asked (`--edit-note`
+/// replaces `options.notes`). A failed editor adds nothing.
+fn add(
     service: &mut TaskService,
+    text: &str,
+    mut options: AddOptions,
+    edit_note: bool,
+    editor: &dyn NoteEditor,
+    err: &mut impl Write,
+) -> Result<String> {
+    let draft = if edit_note {
+        editor.edit("", "new")?
+    } else {
+        None
+    };
+    if let Some(draft) = &draft {
+        options.notes = Some(draft.text.clone());
+    }
+    let added = keep_on_error(service.add(text, options), draft, err)?;
+    Ok(output::added(&added))
+}
+
+/// What `fdo edit` (or `fdo note`) was asked to do.
+struct EditRequest {
     id: ShortId,
-    modifiers: &[String],
+    modifiers: Vec<String>,
     title: Option<String>,
     note: Option<String>,
     edit_note: bool,
     parent: Change<ShortId>,
+}
+
+/// `fdo edit` and `fdo note`: one service edit, with the notes from the
+/// editor when asked. A failed editor changes nothing.
+fn edit(
+    service: &mut TaskService,
+    request: EditRequest,
+    editor: &dyn NoteEditor,
+    err: &mut impl Write,
 ) -> Result<String> {
-    options_first(
+    let EditRequest {
+        id,
         modifiers,
+        title,
+        note,
+        edit_note,
+        parent,
+    } = request;
+    options_first(
+        &modifiers,
         "options go before the changes",
         "e.g. fdo edit 12 --title \"New name\" -old",
     )?;
@@ -206,19 +251,77 @@ fn edit(
             hint: Some("e.g. fdo edit 12 p:h due:fri, or --title, --note, --edit-note"),
         });
     }
-    if edit_note {
-        return Err(Error::NotAllowed {
-            reason: "--edit-note is not available yet".to_string(),
-            hint: None,
-        });
-    }
+    let modifiers = modifiers.join(" ");
+    let draft = if edit_note {
+        // Fail before the editor opens on what would fail after it: a typo
+        // in the changes or the title, or an unknown task.
+        parse_edit(&modifiers, service.today())?;
+        title.as_deref().map(parse_title).transpose()?;
+        let current = service.show(id)?.task.notes.unwrap_or_default();
+        editor.edit(&current, &id.to_string())?
+    } else {
+        None
+    };
     let options = EditOptions {
         title,
-        notes: note,
+        notes: draft.as_ref().map(|d| d.text.clone()).or(note),
         parent,
     };
-    let report = service.edit(id, &modifiers.join(" "), options)?;
+    let report = keep_on_error(service.edit(id, &modifiers, options), draft, err)?;
     Ok(output::edited(&report))
+}
+
+/// `result`, but when it failed after the user wrote notes in the editor,
+/// keeps the notes file and says where it is (even with `-q`), so the text
+/// isn't lost. Otherwise the file is deleted.
+fn keep_on_error<T>(result: Result<T>, draft: Option<Draft>, err: &mut impl Write) -> Result<T> {
+    if result.is_err()
+        && let Some(path) = draft.and_then(Draft::keep)
+    {
+        let _ = writeln!(err, "your notes are saved in {}", path.display());
+    }
+    result
+}
+
+/// `fdo projects`: names and counts, or JSON with `json`.
+fn projects(
+    service: &mut TaskService,
+    json: bool,
+    output: &Output,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<()> {
+    let projects = service.projects()?;
+    if json {
+        let projects: Vec<ProjectJson> = projects
+            .iter()
+            .map(|(project, n)| ProjectJson::new(project, *n))
+            .collect();
+        return print_json(out, &projects);
+    }
+    let names = projects
+        .iter()
+        .map(|(project, n)| (project.name.as_str().to_string(), *n));
+    counts(&output::counted(names), "no projects", output, out, err)
+}
+
+/// `fdo tags`: `+name` and counts, or JSON with `json`.
+fn tags(
+    service: &mut TaskService,
+    json: bool,
+    output: &Output,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<()> {
+    let tags = service.tags()?;
+    if json {
+        let tags: Vec<TagJson> = tags.iter().map(|(tag, n)| TagJson::new(tag, *n)).collect();
+        return print_json(out, &tags);
+    }
+    let names = tags
+        .iter()
+        .map(|(name, n)| (format!("+{}", name.as_str()), *n));
+    counts(&output::counted(names), "no tags", output, out, err)
 }
 
 /// Prints a name/count listing, or `empty` on `err` when there is none.
@@ -302,6 +405,7 @@ mod tests {
 
     use super::*;
     use crate::cli::args::Cli;
+    use crate::cli::editor::{Draft, NoteEditor};
     use crate::cli::format;
     use crate::service::Settings;
     use crate::service::test_support::*;
@@ -314,6 +418,17 @@ mod tests {
         color: bool,
         width: Option<usize>,
     ) -> (Result<()>, String, String) {
+        run_with(service, args, color, width, &NoEditor)
+    }
+
+    /// [`run_full`] with this editor.
+    fn run_with(
+        service: &mut TaskService,
+        args: &[&str],
+        color: bool,
+        width: Option<usize>,
+        editor: &dyn NoteEditor,
+    ) -> (Result<()>, String, String) {
         let cli = Cli::try_parse_from(std::iter::once("fdo").chain(args.iter().copied()))
             .unwrap_or_else(|err| panic!("{args:?}: {err}"));
         let output = Output {
@@ -323,9 +438,78 @@ mod tests {
             tz: jiff::tz::TimeZone::UTC,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let result = execute(cli.command.unwrap(), service, &output, &mut out, &mut err);
+        let result = execute(
+            cli.command.unwrap(),
+            service,
+            &output,
+            editor,
+            &mut out,
+            &mut err,
+        );
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (result, text(out), text(err))
+    }
+
+    /// An editor for commands that must not open one.
+    struct NoEditor;
+
+    impl NoteEditor for NoEditor {
+        fn edit(&self, _: &str, _: &str) -> Result<Option<Draft>> {
+            panic!("no editor expected")
+        }
+    }
+
+    /// What [`FakeEditor`] does.
+    #[derive(Clone, Copy)]
+    enum Reply {
+        Unchanged,
+        Text(&'static str),
+        Fail,
+    }
+
+    /// A test editor: replies as told and records `(initial, name)` per call.
+    struct FakeEditor {
+        reply: Reply,
+        calls: std::cell::RefCell<Vec<(String, String)>>,
+    }
+
+    impl FakeEditor {
+        fn new(reply: Reply) -> Self {
+            Self {
+                reply,
+                calls: std::cell::RefCell::default(),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String)> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl NoteEditor for FakeEditor {
+        fn edit(&self, initial: &str, name: &str) -> Result<Option<Draft>> {
+            self.calls
+                .borrow_mut()
+                .push((initial.to_string(), name.to_string()));
+            match self.reply {
+                Reply::Unchanged => Ok(None),
+                Reply::Text(text) => Ok(Some(Draft::new(text))),
+                Reply::Fail => Err(Error::Editor {
+                    reason: "the editor exited with an error; nothing was changed".to_string(),
+                    hint: None,
+                }),
+            }
+        }
+    }
+
+    /// Runs `args` with `editor`; returns the result and stdout.
+    fn with_editor(
+        service: &mut TaskService,
+        args: &[&str],
+        editor: &FakeEditor,
+    ) -> (Result<()>, String) {
+        let (result, out, _) = run_with(service, args, false, None, editor);
+        (result, out)
     }
 
     /// [`run_full`] without color or width, stdout only.
@@ -583,7 +767,14 @@ mod tests {
             width: None,
             tz: jiff::tz::TimeZone::UTC,
         };
-        execute(cli.command.unwrap(), service, &output, out, &mut Vec::new())
+        execute(
+            cli.command.unwrap(),
+            service,
+            &output,
+            &NoEditor,
+            out,
+            &mut Vec::new(),
+        )
     }
 
     #[test]
@@ -1396,5 +1587,149 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
+    }
+
+    // ---- the editor -------------------------------------------------------
+
+    #[test]
+    fn note_writes_notes() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "--note", "old"]);
+        let editor = FakeEditor::new(Reply::Text("new\nnotes"));
+        let (result, out) = with_editor(&mut s, &["note", "1"], &editor);
+        result.unwrap();
+        assert_eq!(out, "edited 1\n");
+        assert_eq!(
+            by_short_id(&mut s, 1).unwrap().notes.as_deref(),
+            Some("new\nnotes")
+        );
+        assert_eq!(editor.calls(), [("old".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn edit_note_with_modifiers() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let editor = FakeEditor::new(Reply::Text("n"));
+        with_editor(&mut s, &["edit", "1", "--edit-note", "p:h"], &editor)
+            .0
+            .unwrap();
+        let task = by_short_id(&mut s, 1).unwrap();
+        assert_eq!(task.priority, Some(crate::model::Priority::High));
+        assert_eq!(task.notes.as_deref(), Some("n"));
+        assert_eq!(editor.calls(), [(String::new(), "1".to_string())]);
+        ok(&mut s, &["undo"]);
+        let task = by_short_id(&mut s, 1).unwrap();
+        assert_eq!((task.priority, task.notes), (None, None));
+    }
+
+    #[test]
+    fn an_unchanged_file_keeps_the_notes() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "--note", "keep"]);
+        let editor = FakeEditor::new(Reply::Unchanged);
+        let (result, out) = with_editor(&mut s, &["edit", "1", "--edit-note", "p:h"], &editor);
+        result.unwrap();
+        assert_eq!(out, "edited 1\n");
+        let task = by_short_id(&mut s, 1).unwrap();
+        assert_eq!(task.priority, Some(crate::model::Priority::High));
+        assert_eq!(task.notes.as_deref(), Some("keep"));
+        let (result, out) = with_editor(&mut s, &["note", "1"], &editor);
+        result.unwrap();
+        assert_eq!(out, "1 unchanged\n");
+    }
+
+    #[test]
+    fn an_empty_file_clears_the_notes() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "--note", "old"]);
+        let editor = FakeEditor::new(Reply::Text(""));
+        with_editor(&mut s, &["note", "1"], &editor).0.unwrap();
+        assert_eq!(by_short_id(&mut s, 1).unwrap().notes, None);
+    }
+
+    #[test]
+    fn editor_failure_changes_nothing() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let before = by_short_id(&mut s, 1).unwrap();
+        let editor = FakeEditor::new(Reply::Fail);
+        let (result, out) = with_editor(
+            &mut s,
+            &["edit", "1", "--edit-note", "p:h", "due:fri"],
+            &editor,
+        );
+        let err = result.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the editor exited with an error; nothing was changed"
+        );
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(out, "");
+        assert_eq!(by_short_id(&mut s, 1).unwrap(), before);
+        assert_eq!(ok(&mut s, &["undo"]), "undid: add 1\n");
+    }
+
+    #[test]
+    fn add_with_editor() {
+        let (_tmp, mut s) = service();
+        let editor = FakeEditor::new(Reply::Text("ask about trip"));
+        let (result, out) = with_editor(&mut s, &["add", "--edit-note", "Call mum"], &editor);
+        result.unwrap();
+        assert_eq!(out, "added 1: Call mum\n");
+        assert_eq!(
+            by_short_id(&mut s, 1).unwrap().notes.as_deref(),
+            Some("ask about trip")
+        );
+        assert_eq!(editor.calls(), [(String::new(), "new".to_string())]);
+    }
+
+    #[test]
+    fn add_with_failed_editor_adds_nothing() {
+        let (_tmp, mut s) = service();
+        let editor = FakeEditor::new(Reply::Fail);
+        let (result, _) = with_editor(&mut s, &["add", "--edit-note", "Call mum"], &editor);
+        assert_eq!(result.unwrap_err().exit_code(), 1);
+        assert_eq!(by_short_id(&mut s, 1), None);
+    }
+
+    #[test]
+    fn add_with_unchanged_editor_adds_without_notes() {
+        let (_tmp, mut s) = service();
+        let editor = FakeEditor::new(Reply::Unchanged);
+        with_editor(&mut s, &["add", "--edit-note", "Call mum"], &editor)
+            .0
+            .unwrap();
+        assert_eq!(by_short_id(&mut s, 1).unwrap().notes, None);
+    }
+
+    #[test]
+    fn unknown_task_fails_before_the_editor() {
+        let (_tmp, mut s) = service();
+        let editor = FakeEditor::new(Reply::Text("lost"));
+        let (result, _) = with_editor(&mut s, &["note", "99"], &editor);
+        assert_eq!(result.unwrap_err().exit_code(), 3);
+        assert_eq!(editor.calls(), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn bad_modifiers_fail_before_the_editor() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a"]);
+        let editor = FakeEditor::new(Reply::Text("lost"));
+        for args in [
+            &["edit", "1", "--edit-note", "p:x"][..],
+            &["edit", "1", "--edit-note", "--title", " "],
+        ] {
+            let (result, _) = with_editor(&mut s, args, &editor);
+            assert_eq!(result.unwrap_err().exit_code(), 2, "{args:?}");
+        }
+        assert_eq!(editor.calls(), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn note_and_edit_note_conflict_on_add() {
+        assert!(Cli::try_parse_from(["fdo", "add", "a", "--edit-note"]).is_ok());
+        assert!(Cli::try_parse_from(["fdo", "add", "a", "--note", "x", "--edit-note"]).is_err());
     }
 }

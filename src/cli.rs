@@ -3,8 +3,6 @@
 
 mod args;
 mod commands;
-// Wired into the commands with `fdo note` (PR 5.4, Task 3).
-#[allow(dead_code)]
 mod editor;
 mod format;
 mod output;
@@ -58,6 +56,7 @@ pub fn main() -> Result<()> {
         command,
         &mut service,
         &output,
+        &editor::ShellEditor::from_env(),
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     )

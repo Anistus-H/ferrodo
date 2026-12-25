@@ -72,8 +72,19 @@ pub(crate) enum Command {
         parent: Option<ShortId>,
 
         /// The task's notes
-        #[arg(long, value_name = "TEXT")]
+        #[arg(long, value_name = "TEXT", conflicts_with = "edit_note")]
         note: Option<String>,
+
+        /// Write the notes in your editor ($VISUAL or $EDITOR)
+        #[arg(long)]
+        edit_note: bool,
+    },
+
+    /// Write a task's notes in your editor (edit --edit-note)
+    Note {
+        /// The task ID, e.g. 12
+        #[arg(value_name = "ID", value_parser = parse_id)]
+        id: ShortId,
     },
 
     /// Change a task, e.g. fdo edit 12 p:h due:fri +urgent -old @work

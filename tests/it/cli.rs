@@ -230,3 +230,89 @@ fn json_show_not_found() {
         .stdout("")
         .stderr(predicates::str::starts_with("error: "));
 }
+
+/// `fdo` with this `EDITOR` (and no `VISUAL`).
+fn with_editor(home: &Home, editor: &str) -> assert_cmd::Command {
+    let mut fdo = home.fdo();
+    fdo.env("VISUAL", "").env("EDITOR", editor);
+    fdo
+}
+
+fn stdout_of(fdo: &mut assert_cmd::Command) -> String {
+    String::from_utf8(fdo.assert().success().get_output().stdout.clone()).unwrap()
+}
+
+#[test]
+fn note_with_an_editor() {
+    let home = Home::new();
+    home.fdo().args(["add", "a"]).assert().success();
+    with_editor(&home, r"printf 'from the editor\n' >")
+        .args(["note", "1"])
+        .assert()
+        .success()
+        .stdout("edited 1\n");
+    let shown = stdout_of(home.fdo().args(["show", "1"]));
+    assert!(shown.ends_with("\nfrom the editor\n"), "{shown}");
+}
+
+#[test]
+fn a_failing_editor_changes_nothing() {
+    let home = Home::new();
+    home.fdo().args(["add", "a"]).assert().success();
+    with_editor(&home, "false")
+        .args(["edit", "1", "--edit-note", "p:h"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr("error: the editor exited with an error; nothing was changed\n");
+    let shown = stdout_of(home.fdo().args(["show", "1"]));
+    assert!(!shown.contains("Priority"), "{shown}");
+}
+
+#[test]
+fn add_with_an_editor() {
+    let home = Home::new();
+    with_editor(&home, "printf 'n' >")
+        .args(["add", "--edit-note", "x"])
+        .assert()
+        .success();
+    let shown = stdout_of(home.fdo().args(["show", "1"]));
+    assert!(shown.ends_with("\nn\n"), "{shown}");
+}
+
+#[test]
+fn notes_are_kept_when_edit_fails() {
+    let home = Home::new();
+    home.fdo().args(["add", "P"]).assert().success();
+    home.fdo()
+        .args(["add", "s", "--parent", "1"])
+        .assert()
+        .success();
+    let output = with_editor(&home, "printf 'typed' >")
+        .args(["edit", "2", "--edit-note", "@work"])
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let path = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("your notes are saved in "))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "typed");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn edit_from_the_shell() {
+    let home = Home::new();
+    home.fdo().args(["add", "a +x"]).assert().success();
+    home.fdo()
+        .args(["edit", "1", "p:h", "due:fri", "-x"])
+        .assert()
+        .success()
+        .stdout("edited 1\n");
+    let shown = stdout_of(home.fdo().args(["show", "1"]));
+    assert!(shown.contains("Priority   high"), "{shown}");
+    assert!(!shown.contains("+x"), "{shown}");
+}

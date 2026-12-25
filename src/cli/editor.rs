@@ -26,6 +26,7 @@ pub(crate) struct Draft {
 
 impl Draft {
     /// A draft with no file behind it (for tests).
+    #[cfg(test)]
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -34,6 +35,7 @@ impl Draft {
     }
 
     /// The file the notes were written in, while it exists.
+    #[cfg(test)]
     pub fn path(&self) -> Option<&Path> {
         self.file.as_deref()
     }
@@ -73,7 +75,8 @@ enum Source {
         editor: Option<OsString>,
         path: Option<OsString>,
     },
-    /// A fixed command.
+    /// A fixed command (tests).
+    #[cfg(test)]
     Command(String),
 }
 
@@ -91,6 +94,7 @@ impl ShellEditor {
     }
 
     /// A fixed editor command.
+    #[cfg(test)]
     pub fn with_command(command: &str) -> Self {
         Self {
             source: Source::Command(command.to_string()),
@@ -104,6 +108,7 @@ impl ShellEditor {
                 editor,
                 path,
             } => resolve(visual.as_deref(), editor.as_deref(), path.as_deref()),
+            #[cfg(test)]
             Source::Command(command) => Ok(command.clone()),
         }
     }
