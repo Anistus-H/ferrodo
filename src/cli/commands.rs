@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use super::args::{Command, ViewArg};
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
-use crate::exchange::TaskJson;
+use crate::exchange::{ProjectJson, TagJson, TaskJson};
 use crate::service::{AddOptions, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
@@ -72,15 +72,27 @@ pub(crate) fn execute(
             let lines = output::detail(&detail, service.today(), &output.tz);
             return print(out, &lines, "cannot write the output");
         }
-        Command::Projects => {
-            let names = service.projects()?;
-            let names = names
+        Command::Projects { json } => {
+            let projects = service.projects()?;
+            if json {
+                let projects: Vec<ProjectJson> = projects
+                    .iter()
+                    .map(|(project, n)| ProjectJson::new(project, *n))
+                    .collect();
+                return print_json(out, &projects);
+            }
+            let names = projects
                 .iter()
-                .map(|(name, n)| (name.as_str().to_string(), *n));
+                .map(|(project, n)| (project.name.as_str().to_string(), *n));
             return counts(&output::counted(names), "no projects", output, out, err);
         }
-        Command::Tags => {
+        Command::Tags { json } => {
             let names = service.tags()?;
+            if json {
+                let tags: Vec<TagJson> =
+                    names.iter().map(|(tag, n)| TagJson::new(tag, *n)).collect();
+                return print_json(out, &tags);
+            }
             let names = names
                 .iter()
                 .map(|(name, n)| (format!("+{}", name.as_str()), *n));
@@ -1083,5 +1095,45 @@ mod tests {
         let (result, out) = run(&mut s, &["show", "--json", "99"]);
         assert_eq!(result.unwrap_err().exit_code(), 3);
         assert_eq!(out, "");
+    }
+
+    #[test]
+    fn projects_json() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["add", "Mow the lawn @home"]);
+        let (out, err) = listed(&mut s, &["projects", "--json"]);
+        insta::assert_snapshot!(stable_ids(&out));
+        assert_eq!(err, "");
+        let value = json(&out);
+        assert_eq!(value[0]["name"], "home", "{out}");
+        assert_eq!(value[0]["open_tasks"], 1, "{out}");
+        assert_eq!(value[1]["name"], "work", "{out}");
+        let keys: Vec<usize> = ["\"id\"", "\"name\"", "\"open_tasks\""]
+            .iter()
+            .map(|key| out.find(key).unwrap())
+            .collect();
+        assert!(keys.is_sorted(), "{out}");
+    }
+
+    #[test]
+    fn tags_json() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (out, err) = listed(&mut s, &["tags", "--json"]);
+        insta::assert_snapshot!(out);
+        assert_eq!(err, "");
+        assert_eq!(
+            json(&out),
+            serde_json::json!([{"name": "backend", "open_tasks": 1}])
+        );
+    }
+
+    #[test]
+    fn no_projects_or_tags_json() {
+        let (_tmp, mut s) = service();
+        let empty = ("[]\n".to_string(), String::new());
+        assert_eq!(listed(&mut s, &["projects", "--json"]), empty);
+        assert_eq!(listed(&mut s, &["tags", "--json"]), empty);
     }
 }

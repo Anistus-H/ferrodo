@@ -174,10 +174,18 @@ pub(crate) enum Command {
     },
 
     /// List projects with open tasks, and how many
-    Projects,
+    Projects {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
 
     /// List tags with open tasks, and how many
-    Tags,
+    Tags {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Undo the last change
     Undo,

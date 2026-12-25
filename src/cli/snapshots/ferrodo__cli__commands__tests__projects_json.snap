@@ -1,0 +1,16 @@
+---
+source: src/cli/commands.rs
+expression: stable_ids(&out)
+---
+[
+  {
+    "id": "id-1",
+    "name": "home",
+    "open_tasks": 1
+  },
+  {
+    "id": "id-2",
+    "name": "work",
+    "open_tasks": 2
+  }
+]

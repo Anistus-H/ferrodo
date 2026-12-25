@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 
-use crate::model::{Priority, Task, timestamp_text};
+use crate::model::{Priority, ProjectRef, TagName, Task, timestamp_text};
 
 /// A task as printed by `list --json` and `show --json`: the export task
 /// fields plus `short_id`, the project's name, `context` and `subtasks`.
@@ -100,6 +100,49 @@ impl TaskJson {
                 .iter()
                 .map(|sub| Self::new(sub, false, &[]))
                 .collect(),
+        }
+    }
+}
+
+/// A project as printed by `projects --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectJson {
+    /// The project's ULID.
+    pub id: String,
+    /// The project's name.
+    pub name: String,
+    /// How many open tasks its view lists.
+    pub open_tasks: usize,
+}
+
+impl ProjectJson {
+    /// `project` with its count of open tasks.
+    #[must_use]
+    pub fn new(project: &ProjectRef, open_tasks: usize) -> Self {
+        Self {
+            id: project.id.to_string(),
+            name: project.name.as_str().to_string(),
+            open_tasks,
+        }
+    }
+}
+
+/// A tag as printed by `tags --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TagJson {
+    /// The tag's name, without `+`.
+    pub name: String,
+    /// How many open tasks its view lists.
+    pub open_tasks: usize,
+}
+
+impl TagJson {
+    /// `tag` with its count of open tasks.
+    #[must_use]
+    pub fn new(tag: &TagName, open_tasks: usize) -> Self {
+        Self {
+            name: tag.as_str().to_string(),
+            open_tasks,
         }
     }
 }

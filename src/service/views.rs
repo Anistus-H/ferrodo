@@ -12,7 +12,7 @@ use jiff::civil::Date;
 
 use super::TaskService;
 use crate::error::Result;
-use crate::model::{Priority, ProjectId, ProjectName, ShortId, TagName, Task, TaskId};
+use crate::model::{Priority, ProjectId, ProjectName, ProjectRef, ShortId, TagName, Task, TaskId};
 use crate::parse::{Filter, StatusMatch, parse_filter};
 
 /// A smart view (spec §8.1).
@@ -130,13 +130,13 @@ impl TaskService {
         })
     }
 
-    /// Every project with open tasks, with the number of rows its view
-    /// shows (stored spelling, sorted ignoring case).
+    /// Every project with open tasks (its ID and stored spelling), with the
+    /// number of rows its view shows, sorted by name ignoring case.
     ///
     /// # Errors
     ///
     /// Database errors.
-    pub fn projects(&mut self) -> Result<Vec<(ProjectName, usize)>> {
+    pub fn projects(&mut self) -> Result<Vec<(ProjectRef, usize)>> {
         let (tasks, _) = self.live_tasks()?;
         let by_id = row_counts(&tasks, |task, found| {
             found.extend(task.project.as_ref().map(|p| p.id));
@@ -148,18 +148,27 @@ impl TaskService {
             .collect();
         // Names are unique ignoring case, as the Project view matches them;
         // merge any rows that still differ only in case.
-        let mut merged: BTreeMap<String, (&ProjectName, usize)> = BTreeMap::new();
+        let mut merged: BTreeMap<String, (ProjectId, &ProjectName, usize)> = BTreeMap::new();
         for (id, count) in by_id {
             let name = names[&id];
             let entry = merged
                 .entry(name.as_str().to_ascii_lowercase())
-                .or_insert((name, 0));
-            entry.0 = entry.0.min(name);
-            entry.1 += count;
+                .or_insert((id, name, 0));
+            // Keep the ID of the spelling shown.
+            if name < entry.1 {
+                (entry.0, entry.1) = (id, name);
+            }
+            entry.2 += count;
         }
         Ok(merged
             .into_values()
-            .map(|(name, count)| (name.clone(), count))
+            .map(|(id, name, count)| {
+                let project = ProjectRef {
+                    id,
+                    name: name.clone(),
+                };
+                (project, count)
+            })
             .collect())
     }
 
@@ -716,7 +725,7 @@ mod tests {
     fn project_counts(s: &mut TaskService) -> Vec<(String, usize)> {
         let list = s.projects().unwrap();
         list.into_iter()
-            .map(|(n, c)| (n.as_str().to_string(), c))
+            .map(|(p, c)| (p.name.as_str().to_string(), c))
             .collect()
     }
 
@@ -738,6 +747,19 @@ mod tests {
         add(&mut s, "b @work");
         add(&mut s, "c @home");
         assert_eq!(project_counts(&mut s), named(&[("home", 1), ("Work", 2)]));
+    }
+
+    #[test]
+    fn projects_carry_their_id() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a @work");
+        add(&mut s, "b @home");
+        let projects = s.projects().unwrap();
+        assert_eq!(projects.len(), 2);
+        for (project, _) in projects {
+            let stored = project_named(&mut s, project.name.as_str()).unwrap();
+            assert_eq!(project.id, stored.id, "{}", project.name);
+        }
     }
 
     #[test]
@@ -770,8 +792,9 @@ mod tests {
         add(&mut s, "e +z");
         let projects = s.projects().unwrap();
         assert_eq!(projects.len(), 2);
-        for (name, count) in projects {
-            assert_eq!(s.view(&View::Project(name), "").unwrap().len(), count);
+        for (project, count) in projects {
+            let view = View::Project(project.name);
+            assert_eq!(s.view(&view, "").unwrap().len(), count);
         }
         let tags = s.tags().unwrap();
         assert_eq!(tags.len(), 3);
