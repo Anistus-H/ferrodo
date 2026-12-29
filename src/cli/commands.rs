@@ -141,6 +141,7 @@ pub(crate) fn execute(
             vec![output::renamed("tag", &report)]
         }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
+        Command::Config { .. } => unreachable!("run before the config is loaded"),
     };
     if output.quiet {
         return Ok(());
@@ -387,7 +388,7 @@ const SAVED: &str = "the change was saved, but its output could not be written";
 /// stopped listening. Any other write error is reported with `context`;
 /// after a change, that says the change was saved, so nobody retries it and
 /// makes a duplicate.
-fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
+pub(super) fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
     let written = lines
         .iter()
         .try_for_each(|line| writeln!(out, "{line}"))

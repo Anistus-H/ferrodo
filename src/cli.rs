@@ -3,6 +3,7 @@
 
 mod args;
 mod commands;
+mod config_commands;
 mod editor;
 mod format;
 mod output;
@@ -19,7 +20,7 @@ use crate::config;
 use crate::error::{Error, Result};
 use crate::service::TaskService;
 use crate::store::Store;
-use args::{Cli, ColorChoice};
+use args::{Cli, ColorChoice, Command};
 use commands::Output;
 
 /// Runs `fdo` with the process's arguments and environment. Argument errors
@@ -48,6 +49,16 @@ pub fn main() -> Result<()> {
         std::env::var_os("XDG_CONFIG_HOME"),
         std::env::var_os("HOME"),
     );
+    if let Command::Config { action } = command {
+        let db = db_path(cli.db, std::env::var_os(DB_VAR)).ok();
+        return config_commands::run(
+            &action,
+            &config_path,
+            db,
+            cli.quiet,
+            &mut io::stdout().lock(),
+        );
+    }
     let config = config::load(&config_path)?;
     let path = db_path(cli.db, std::env::var_os(DB_VAR))?;
     let clock = clock::from_env()?;

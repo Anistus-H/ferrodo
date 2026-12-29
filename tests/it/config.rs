@@ -132,3 +132,164 @@ fn config_editor_beats_visual() {
         .success()
         .stdout(predicates::str::contains("configured"));
 }
+
+/// This home's default config file.
+fn default_config(home: &Home) -> std::path::PathBuf {
+    home.dir.path().join("config/ferrodo/config.toml")
+}
+
+#[test]
+fn config_path_lists_both() {
+    let home = Home::new();
+    home.fdo()
+        .args(["--config", "/c/x.toml", "--db", "/d/y.db", "config", "path"])
+        .assert()
+        .success()
+        .stdout("config: /c/x.toml (not found)\ndatabase: /d/y.db\n");
+    let file = default_config(&home);
+    home.fdo()
+        .args(["config", "path"])
+        .assert()
+        .success()
+        .stdout(format!(
+            "config: {} (not found)\ndatabase: {}\n",
+            file.display(),
+            home.db().display()
+        ));
+    home.config("");
+    home.fdo()
+        .args(["-q", "config", "path"])
+        .assert()
+        .success()
+        .stdout(format!(
+            "config: {}\ndatabase: {}\n",
+            file.display(),
+            home.db().display()
+        ));
+    assert!(!home.db().exists(), "config path opened the database");
+}
+
+#[test]
+fn config_init_writes_then_refuses() {
+    let home = Home::new();
+    let file = default_config(&home);
+    home.fdo()
+        .args(["config", "init"])
+        .assert()
+        .success()
+        .stdout(format!("wrote {}\n", file.display()));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        ferrodo::config::DEFAULT_TEXT
+    );
+    std::fs::write(&file, "# mine\n").unwrap();
+    home.fdo()
+        .args(["config", "init"])
+        .assert()
+        .code(4)
+        .stdout("")
+        .stderr(format!(
+            "error: {} already exists\nhint: use --force to replace it\n",
+            file.display()
+        ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+    home.fdo()
+        .args(["-q", "config", "init", "--force"])
+        .assert()
+        .success()
+        .stdout("");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        ferrodo::config::DEFAULT_TEXT
+    );
+    // A named file goes where it is named, directories included.
+    let named = home.dir.path().join("a/b/c.toml");
+    home.fdo()
+        .args(["--config", named.to_str().unwrap(), "config", "init"])
+        .assert()
+        .success();
+    assert!(named.exists());
+}
+
+#[test]
+fn config_check_reports() {
+    let home = Home::new();
+    let file = default_config(&home);
+    home.fdo()
+        .args(["config", "check"])
+        .assert()
+        .success()
+        .stdout(format!(
+            "no config file at {}; using the defaults\n",
+            file.display()
+        ));
+    home.config("[general]\nundo_depth = 5\n");
+    home.fdo()
+        .args(["config", "check"])
+        .assert()
+        .success()
+        .stdout(format!("config ok: {}\n", file.display()));
+    home.config("[ui]\nsidebr = 1\nzz = 2\n");
+    let shown = file.display();
+    home.fdo()
+        .args(["config", "check"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(format!(
+            "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+             error: {shown}:3:1: unknown key \"zz\" in [ui]\n"
+        ));
+    home.fdo()
+        .args(["--config", "/nonexistent/x.toml", "config", "check"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::starts_with(
+            "error: config file /nonexistent/x.toml not found\n",
+        ));
+}
+
+#[test]
+fn config_commands_run_with_a_broken_config() {
+    let home = Home::new();
+    home.config("nope = 1\n");
+    home.fdo().args(["config", "path"]).assert().success();
+    home.fdo().args(["config", "check"]).assert().code(1);
+    home.fdo()
+        .args(["config", "init", "--force"])
+        .assert()
+        .success();
+    home.fdo()
+        .arg("list")
+        .assert()
+        .success()
+        .stderr("no tasks\n");
+}
+
+#[test]
+fn config_commands_without_a_home() {
+    let home = Home::new();
+    let fdo = || {
+        let mut fdo = home.fdo();
+        fdo.env_remove("HOME").env_remove("XDG_CONFIG_HOME");
+        fdo
+    };
+    fdo()
+        .args(["config", "init"])
+        .assert()
+        .code(1)
+        .stderr("error: no config directory (HOME is not set)\nhint: use --config PATH\n");
+    fdo()
+        .args(["config", "path"])
+        .assert()
+        .success()
+        .stdout(format!(
+            "config: (no config directory)\ndatabase: {}\n",
+            home.db().display()
+        ));
+    fdo()
+        .args(["config", "check"])
+        .assert()
+        .success()
+        .stdout("no config directory; using the defaults\n");
+}

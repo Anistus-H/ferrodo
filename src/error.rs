@@ -98,6 +98,11 @@ pub enum Error {
         every: bool,
     },
 
+    /// `fdo config init` has nowhere to write: no `--config`, no
+    /// `FERRODO_CONFIG` and no home directory.
+    #[error("no config directory (HOME is not set)")]
+    NoConfigDir,
+
     /// The config file named by `--config` or `FERRODO_CONFIG` doesn't exist.
     #[error("config file {} not found", path.display())]
     ConfigNotFound {
@@ -224,6 +229,7 @@ impl Error {
             | Self::NoDataDir
             | Self::Config { .. }
             | Self::ConfigNotFound { .. }
+            | Self::NoConfigDir
             | Self::Editor { .. }
             | Self::BadRow { .. } => 1,
             Self::InvalidToken { .. }
@@ -256,6 +262,7 @@ impl Error {
                 ..
             } if problems.len() > 1 => Some("run 'fdo config check' to see every problem"),
             Self::Config { every: false, .. } => Some("run 'fdo config check' to check it"),
+            Self::NoConfigDir => Some("use --config PATH"),
             Self::ConfigNotFound { .. } => {
                 Some("check --config and FERRODO_CONFIG, or create it with 'fdo config init'")
             }

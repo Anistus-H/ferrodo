@@ -26,6 +26,31 @@ const SECTIONS: [(&str, &[&str]); 2] = [
 /// `ui.date_format` when the file doesn't set it: `Oct 04`.
 pub const DEFAULT_DATE_FORMAT: &str = "%b %d";
 
+/// What `fdo config init` writes: every setting at its default, commented
+/// out, so a user's file holds only what they changed.
+pub const DEFAULT_TEXT: &str = r##"# ferrodo configuration. Each setting is shown at its default, commented out:
+# remove the "# " in front of a setting to change it.
+# 'fdo config check' checks this file.
+
+[general]
+# Complete a parent task when its last open subtask is completed.
+# auto_complete_parent = false
+
+# The editor for notes, e.g. "nano" or "code --wait". Empty: $VISUAL, then $EDITOR.
+# editor = ""
+
+# How many changes 'fdo undo' can go back, from 1 to 10000.
+# undo_depth = 100
+
+[ui]
+# How due and done dates are shown (strftime, e.g. "%d/%m"). For other years,
+# the year is added when the format has none.
+# date_format = "%b %d"
+
+# List done subtasks under their parent.
+# show_done_subtasks = true
+"##;
+
 /// The allowed `undo_depth` values.
 const UNDO_DEPTH: std::ops::RangeInclusive<usize> = 1..=10_000;
 
@@ -541,6 +566,22 @@ mod tests {
             "{}",
             err.report()
         );
+    }
+
+    #[test]
+    fn default_text_is_the_defaults() {
+        assert_eq!(parsed(DEFAULT_TEXT), Config::default());
+        // Uncommenting every setting changes nothing either.
+        let mut uncommented = String::new();
+        for line in DEFAULT_TEXT.lines() {
+            let setting = line
+                .strip_prefix("# ")
+                .filter(|rest| rest.contains(" = ") && rest.starts_with(char::is_lowercase));
+            uncommented.push_str(setting.unwrap_or(line));
+            uncommented.push('\n');
+        }
+        assert_eq!(uncommented.matches(" = ").count(), 5, "{uncommented}");
+        assert_eq!(parsed(&uncommented), Config::default());
     }
 
     #[test]
