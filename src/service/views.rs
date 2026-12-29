@@ -75,15 +75,29 @@ impl TaskService {
     /// [`Error::MultipleTokens`](crate::Error::MultipleTokens)), and database
     /// errors.
     pub fn view(&mut self, view: &View, filter: &str) -> Result<Vec<ViewRow>> {
+        self.view_with(view, filter, self.settings.show_done_subtasks)
+    }
+
+    /// [`view`](Self::view) with every done subtask listed, whatever the
+    /// settings say (for output that must not depend on display settings,
+    /// such as `--json`).
+    ///
+    /// # Errors
+    ///
+    /// As [`view`](Self::view).
+    pub fn view_every_subtask(&mut self, view: &View, filter: &str) -> Result<Vec<ViewRow>> {
+        self.view_with(view, filter, true)
+    }
+
+    fn view_with(
+        &mut self,
+        view: &View,
+        filter: &str,
+        show_done_subtasks: bool,
+    ) -> Result<Vec<ViewRow>> {
         let (tasks, today) = self.live_tasks()?;
         let filter = parse_filter(filter, today)?;
-        let layout = layout(
-            &tasks,
-            view,
-            &filter,
-            today,
-            self.settings.show_done_subtasks,
-        );
+        let layout = layout(&tasks, view, &filter, today, show_done_subtasks);
         // Move each task out by index; `layout` uses every index at most once.
         let mut tasks: Vec<Option<Task>> = tasks.into_iter().map(Some).collect();
         let mut rows = Vec::with_capacity(layout.len());

@@ -59,7 +59,7 @@ pub fn main() -> Result<()> {
     }
     let store = Store::open(&path)?;
     let mut service = TaskService::new(store, clock, config.settings());
-    let output = output_for(cli.quiet, cli.color);
+    let output = output_for(cli.quiet, cli.color, config.date_format.clone());
     commands::execute(
         command,
         &mut service,
@@ -70,9 +70,10 @@ pub fn main() -> Result<()> {
     )
 }
 
-/// How to print: color per `--color` and `NO_COLOR` (spec §10.1), and the
-/// terminal's width when stdout is a terminal (80 if it can't be read).
-fn output_for(quiet: bool, color: ColorChoice) -> Output {
+/// How to print: color per `--color` and `NO_COLOR` (spec §10.1), the
+/// terminal's width when stdout is a terminal (80 if it can't be read), and
+/// dates in `date_format`.
+fn output_for(quiet: bool, color: ColorChoice, date_format: String) -> Output {
     let terminal = io::stdout().is_terminal();
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
     let color = match color {
@@ -88,6 +89,7 @@ fn output_for(quiet: bool, color: ColorChoice) -> Output {
         color,
         width,
         tz: jiff::tz::TimeZone::system(),
+        date_format,
     }
 }
 

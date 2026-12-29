@@ -4,44 +4,74 @@
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;
+use jiff::fmt::strtime;
 use unicode_width::UnicodeWidthStr;
 
 use super::table::Paint;
+use crate::config::DEFAULT_DATE_FORMAT;
 use crate::model::{Priority, TagName};
 
-/// A due date as listed: `today` (yellow), `tomorrow`, else the date
-/// (`Oct 04`, with the year when it isn't this year); red when overdue.
-pub(crate) fn due(date: Date, today: Date) -> (String, Paint) {
+/// A due date as listed: `today` (yellow), `tomorrow`, else the date in
+/// `format` (see [`date`]); red when overdue.
+pub(crate) fn due(date: Date, today: Date, format: &str) -> (String, Paint) {
     if date == today {
         ("today".to_string(), Paint::Yellow)
     } else if date < today {
-        (self::date(date, today), Paint::Red)
+        (self::date(date, today, format), Paint::Red)
     } else if today.tomorrow().is_ok_and(|tomorrow| date == tomorrow) {
         ("tomorrow".to_string(), Paint::Plain)
     } else {
-        (self::date(date, today), Paint::Plain)
+        (self::date(date, today, format), Paint::Plain)
     }
 }
 
-/// A completion date as listed: `today`, `yesterday`, else the date.
-pub(crate) fn done_on(date: Date, today: Date) -> String {
+/// A completion date as listed: `today`, `yesterday`, else the date in
+/// `format` (see [`date`]).
+pub(crate) fn done_on(date: Date, today: Date, format: &str) -> String {
     if date == today {
         "today".to_string()
     } else if today.yesterday().is_ok_and(|yesterday| date == yesterday) {
         "yesterday".to_string()
     } else {
-        self::date(date, today)
+        self::date(date, today, format)
     }
 }
 
-/// `Oct 04`, or `Jan 05 2027` when the year isn't `today`'s.
-pub(crate) fn date(date: Date, today: Date) -> String {
-    let format = if date.year() == today.year() {
-        "%b %d"
-    } else {
-        "%b %d %Y"
+/// `date` in the strftime `format` (`ui.date_format`, `%b %d` by default:
+/// `Oct 04`). When the year isn't `today`'s and the format shows no year,
+/// ` %Y` is added (`Jan 05 2027`).
+pub(crate) fn date(date: Date, today: Date, format: &str) -> String {
+    let other_year = date.year() != today.year();
+    let text = |format: &str| {
+        if other_year && !has_year(format) {
+            strtime::format(format!("{format} %Y"), date)
+        } else {
+            strtime::format(format, date)
+        }
     };
-    date.strftime(format).to_string()
+    // The config check has tried the format already; this is a safety net.
+    text(format)
+        .or_else(|_| text(DEFAULT_DATE_FORMAT))
+        .unwrap_or_else(|_| date.to_string())
+}
+
+/// Whether the strftime `format` shows the year: one of `%Y %y %C %G %g %D
+/// %F %x`, after any flags and width (`%-y`, `%_4Y`). `%%` is a literal `%`.
+fn has_year(format: &str) -> bool {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        let mut conversion = chars.next();
+        while conversion.is_some_and(|c| "-_0^#".contains(c) || c.is_ascii_digit()) {
+            conversion = chars.next();
+        }
+        if conversion.is_some_and(|c| "YyCGgDFx".contains(c)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `!!!` high, `!!` med, `!` low, nothing for none.
@@ -116,7 +146,7 @@ mod tests {
     #[test]
     fn due_words() {
         let today = d(TODAY);
-        let due = |s| due(d(s), today);
+        let due = |s| due(d(s), today, "%b %d");
         assert_eq!(due("2026-10-09"), ("today".to_string(), Paint::Yellow));
         assert_eq!(due("2026-10-10"), ("tomorrow".to_string(), Paint::Plain));
         assert_eq!(due("2026-10-08"), ("Oct 08".to_string(), Paint::Red));
@@ -126,11 +156,30 @@ mod tests {
     }
 
     #[test]
+    fn custom_date_format() {
+        let today = d(TODAY);
+        assert_eq!(date(d("2026-10-04"), today, "%d/%m"), "04/10");
+        // Another year: the year is added unless the format has one.
+        assert_eq!(date(d("2027-10-04"), today, "%d/%m"), "04/10 2027");
+        assert_eq!(date(d("2027-10-04"), today, "%d.%m.%Y"), "04.10.2027");
+        assert_eq!(date(d("2027-10-04"), today, "%-d %b %y"), "4 Oct 27");
+        assert_eq!(date(d("2027-10-04"), today, "%F"), "2027-10-04");
+        assert_eq!(date(d("2027-10-04"), today, "%_4Y-%m"), "2027-10");
+        // `%%Y` is a literal "%Y", not a year.
+        assert_eq!(date(d("2027-10-04"), today, "%%Y %d"), "%Y 04 2027");
+        assert_eq!(
+            due(d("2026-10-20"), today, "%d/%m"),
+            ("20/10".to_string(), Paint::Plain)
+        );
+        assert_eq!(done_on(d("2026-10-01"), today, "%d/%m"), "01/10");
+    }
+
+    #[test]
     fn done_words() {
         let today = d(TODAY);
-        assert_eq!(done_on(d("2026-10-09"), today), "today");
-        assert_eq!(done_on(d("2026-10-08"), today), "yesterday");
-        assert_eq!(done_on(d("2026-10-01"), today), "Oct 01");
+        assert_eq!(done_on(d("2026-10-09"), today, "%b %d"), "today");
+        assert_eq!(done_on(d("2026-10-08"), today, "%b %d"), "yesterday");
+        assert_eq!(done_on(d("2026-10-01"), today, "%b %d"), "Oct 01");
     }
 
     #[test]

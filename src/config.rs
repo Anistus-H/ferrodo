@@ -23,6 +23,9 @@ const SECTIONS: [(&str, &[&str]); 2] = [
     ("ui", &["date_format", "show_done_subtasks"]),
 ];
 
+/// `ui.date_format` when the file doesn't set it: `Oct 04`.
+pub const DEFAULT_DATE_FORMAT: &str = "%b %d";
+
 /// The allowed `undo_depth` values.
 const UNDO_DEPTH: std::ops::RangeInclusive<usize> = 1..=10_000;
 
@@ -50,7 +53,7 @@ impl Default for Config {
             auto_complete_parent: settings.auto_complete_parent,
             editor: None,
             undo_depth: settings.undo_depth,
-            date_format: "%b %d".to_string(),
+            date_format: DEFAULT_DATE_FORMAT.to_string(),
             show_done_subtasks: settings.show_done_subtasks,
         }
     }

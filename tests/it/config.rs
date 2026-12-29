@@ -100,3 +100,18 @@ fn auto_complete_parent_applies() {
         // The parent's own status (two spaces in); its subtasks are deeper.
         .stdout(predicates::str::contains("\n  \"status\": \"done\""));
 }
+
+#[test]
+fn date_format_from_config() {
+    let home = Home::new();
+    home.config("[ui]\ndate_format = \"%d/%m\"\n");
+    home.fdo()
+        .args(["add", "a", "due:2026-10-19"])
+        .assert()
+        .success();
+    home.fdo()
+        .arg("list")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("19/10"));
+}

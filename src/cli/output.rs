@@ -221,12 +221,15 @@ pub(crate) fn listing(
             Cell::plain(format::priority(task.priority)),
         ];
         match layout {
-            Layout::Due => cells.push(due_cell(task, today)),
-            Layout::Upcoming if subtask_due && !top => cells.push(due_cell(task, today)),
+            Layout::Due => cells.push(due_cell(task, today, &output.date_format)),
+            Layout::Upcoming if subtask_due && !top => {
+                cells.push(due_cell(task, today, &output.date_format));
+            }
             Layout::Upcoming if subtask_due => cells.push(Cell::plain("")),
             Layout::Done => {
                 let done = task.status.completed_at().map_or(String::new(), |at| {
-                    format::done_on(at.to_zoned_datetime(output.tz.clone()).date(), today)
+                    let date = at.to_zoned_datetime(output.tz.clone()).date();
+                    format::done_on(date, today, &output.date_format)
                 });
                 cells.push(Cell::plain(done));
             }
@@ -249,7 +252,9 @@ pub(crate) fn listing(
         if layout == Layout::Upcoming {
             let date = upcoming_date(row);
             if date != heading {
-                lines.extend(date.map(|date| Line::Heading(date_heading(date, today))));
+                lines.extend(
+                    date.map(|date| Line::Heading(date_heading(date, today, &output.date_format))),
+                );
                 heading = date;
             }
         }
@@ -276,12 +281,12 @@ pub(crate) fn listing(
 
 /// A task's DUE cell: its due words, red when overdue and yellow when due
 /// today, but never colored once the task is done.
-fn due_cell(task: &Task, today: Date) -> Cell {
+fn due_cell(task: &Task, today: Date, format: &str) -> Cell {
     match task.schedule.due() {
         None => Cell::plain(""),
-        Some(due) if task.status.is_done() => Cell::plain(format::due(due, today).0),
+        Some(due) if task.status.is_done() => Cell::plain(format::due(due, today, format).0),
         Some(due) => {
-            let (text, paint) = format::due(due, today);
+            let (text, paint) = format::due(due, today, format);
             Cell::painted(text, paint)
         }
     }
@@ -323,9 +328,14 @@ fn upcoming_date(row: &ViewRow) -> Option<Date> {
     }
 }
 
-/// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027`.
-fn date_heading(date: Date, today: Date) -> String {
-    let mut text = format!("{} {}", date.strftime("%a"), format::date(date, today));
+/// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027` (the date in
+/// `format`).
+fn date_heading(date: Date, today: Date, format: &str) -> String {
+    let mut text = format!(
+        "{} {}",
+        date.strftime("%a"),
+        format::date(date, today, format)
+    );
     if today.tomorrow().is_ok_and(|tomorrow| tomorrow == date) {
         text.push_str(" (tomorrow)");
     }
@@ -334,7 +344,8 @@ fn date_heading(date: Date, today: Date) -> String {
 
 /// The lines of `fdo show`: the ID and title, labeled fields (left out when
 /// empty), the subtasks, and the notes after a blank line.
-pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<String> {
+pub(crate) fn detail(detail: &TaskDetail, today: Date, output: &Output) -> Vec<String> {
+    let (tz, format) = (&output.tz, output.date_format.as_str());
     let task = &detail.task;
     let done = task.status.is_done();
     let mut lines = vec![format!("{}  {}", task.short_id.get(), task.title)];
@@ -361,10 +372,10 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<Str
         field(&mut lines, "Priority", name);
     }
     if let Some(due) = task.schedule.due() {
-        field(&mut lines, "Due", &due_in_detail(due, today, done));
+        field(&mut lines, "Due", &due_in_detail(due, today, done, format));
     }
     if let Some(recurrence) = task.schedule.recurrence() {
-        let from = format::date(recurrence.anchor, today);
+        let from = format::date(recurrence.anchor, today, format);
         let words = repeat_words(recurrence.rule);
         field(&mut lines, "Repeats", &format!("{words}, from {from}"));
     }
@@ -381,7 +392,7 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<Str
             let due = sub
                 .schedule
                 .due()
-                .map(|due| format!("  {}", format::due(due, today).0))
+                .map(|due| format!("  {}", format::due(due, today, format).0))
                 .unwrap_or_default();
             lines.push(format!(
                 "      {} {mark} {}{due}",
@@ -390,9 +401,13 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, tz: &TimeZone) -> Vec<Str
             ));
         }
     }
-    field(&mut lines, "Created", &time(task.created_at, today, tz));
+    field(
+        &mut lines,
+        "Created",
+        &time(task.created_at, today, tz, format),
+    );
     if let Some(at) = task.status.completed_at() {
-        field(&mut lines, "Completed", &time(at, today, tz));
+        field(&mut lines, "Completed", &time(at, today, tz, format));
     }
     if let Some(notes) = &task.notes {
         lines.push(String::new());
@@ -409,8 +424,8 @@ fn field(lines: &mut Vec<String>, label: &str, value: &str) {
 
 /// `Oct 04 (5 days overdue)`, `(today)`, `(tomorrow)`, `(in 3 days)`; just
 /// the date for a done task.
-fn due_in_detail(due: Date, today: Date, done: bool) -> String {
-    let date = format::date(due, today);
+fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
+    let date = format::date(due, today, format);
     if done {
         return date;
     }
@@ -445,12 +460,13 @@ fn repeat_words(rule: RecurRule) -> String {
     }
 }
 
-/// A timestamp in `tz`: `Oct 09 10:00` (with the year when not this year).
-fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone) -> String {
+/// A timestamp in `tz`: `Oct 09 10:00` (the date in `format`, with the year
+/// when not this year).
+fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone, format: &str) -> String {
     let local = at.to_zoned_datetime(tz.clone());
     format!(
         "{} {}",
-        format::date(local.date(), today),
+        format::date(local.date(), today, format),
         local.strftime("%H:%M")
     )
 }
