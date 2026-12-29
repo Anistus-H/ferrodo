@@ -64,7 +64,7 @@ pub fn main() -> Result<()> {
         command,
         &mut service,
         &output,
-        &editor::ShellEditor::from_env(),
+        &editor::ShellEditor::from_env(config.editor.zip(config_path.path)),
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     )

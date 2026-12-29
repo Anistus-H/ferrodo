@@ -115,3 +115,20 @@ fn date_format_from_config() {
         .success()
         .stdout(predicates::str::contains("19/10"));
 }
+
+#[test]
+fn config_editor_beats_visual() {
+    let home = Home::new();
+    home.config("[general]\neditor = \"sh -c 'printf configured > \\\"$1\\\"' sh\"\n");
+    home.fdo().args(["add", "x"]).assert().success();
+    home.fdo()
+        .env("VISUAL", "false")
+        .args(["note", "1"])
+        .assert()
+        .success();
+    home.fdo()
+        .args(["show", "1"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("configured"));
+}
