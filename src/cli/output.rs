@@ -328,14 +328,13 @@ fn upcoming_date(row: &ViewRow) -> Option<Date> {
     }
 }
 
-/// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027` (the date in
-/// `format`).
+/// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027`: the weekday,
+/// unless the date `format` shows one already, then the date in `format`.
 fn date_heading(date: Date, today: Date, format: &str) -> String {
-    let mut text = format!(
-        "{} {}",
-        date.strftime("%a"),
-        format::date(date, today, format)
-    );
+    let mut text = format::date(date, today, format);
+    if !format::shows(format, "aAuw") {
+        text = format!("{} {text}", date.strftime("%a"));
+    }
     if today.tomorrow().is_ok_and(|tomorrow| tomorrow == date) {
         text.push_str(" (tomorrow)");
     }

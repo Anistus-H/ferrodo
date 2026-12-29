@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use toml::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
@@ -159,11 +159,50 @@ pub fn load(path: &ConfigPath) -> Result<Config> {
             });
         }
     };
-    Config::parse(&text).map_err(|problems| Error::Config {
-        path: file.clone(),
-        problems,
-        every: false,
+    Config::parse(&text).map_err(|problems| {
+        // A file named with --config or FERRODO_CONFIG is named in the hint
+        // too, or `fdo config check` would check the default one.
+        let check = if path.explicit {
+            check_command(file)
+        } else {
+            "fdo config check".to_string()
+        };
+        let what = if problems.len() > 1 {
+            "see every problem"
+        } else {
+            "check it"
+        };
+        Error::Config {
+            path: file.clone(),
+            problems,
+            every: false,
+            hint: format!("run '{check}' to {what}"),
+        }
     })
+}
+
+/// `fdo --config <file> config check`, with the path in double quotes (and
+/// `\`, `"`, `$` and `` ` `` escaped) unless it is plain enough to paste
+/// into a shell as it is.
+fn check_command(file: &Path) -> String {
+    let text = file.display().to_string();
+    let plain = text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%=".contains(c));
+    let shown = if plain {
+        text
+    } else {
+        let mut quoted = String::from("\"");
+        for c in text.chars() {
+            if matches!(c, '\\' | '"' | '$' | '`') {
+                quoted.push('\\');
+            }
+            quoted.push(c);
+        }
+        quoted.push('"');
+        quoted
+    };
+    format!("fdo --config {shown} config check")
 }
 
 impl Config {
@@ -522,6 +561,7 @@ mod tests {
         let Error::Config {
             path: file_path,
             problems,
+            hint,
             ..
         } = err
         else {
@@ -531,6 +571,7 @@ mod tests {
             path: file_path,
             problems,
             every: true,
+            hint,
         };
         assert_eq!(
             every.report(),
@@ -544,6 +585,36 @@ mod tests {
         assert_eq!(
             load(&path).unwrap_err().hint(),
             Some("run 'fdo config check' to check it")
+        );
+    }
+
+    #[test]
+    fn named_file_hint_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("my config.toml");
+        std::fs::write(&file, "[ui]\nsidebr = 1\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file.clone()),
+            explicit: true,
+        };
+        let hint = load(&path).unwrap_err().hint().map(str::to_string);
+        assert_eq!(
+            hint.as_deref(),
+            Some(
+                format!(
+                    "run 'fdo --config \"{}\" config check' to check it",
+                    file.display()
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            check_command(Path::new("/a/c.toml")),
+            "fdo --config /a/c.toml config check"
+        );
+        assert_eq!(
+            check_command(Path::new("/a/$x\"y.toml")),
+            "fdo --config \"/a/\\$x\\\"y.toml\" config check"
         );
     }
 

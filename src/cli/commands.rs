@@ -725,6 +725,16 @@ mod tests {
     }
 
     #[test]
+    fn weekday_formats_are_not_doubled() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "due:2026-10-19"]);
+        let (result, out, _) = run_with(&mut s, &["upcoming"], false, None, &NoEditor, "%a %d %b");
+        result.unwrap();
+        assert!(out.contains("Mon 19 Oct"), "{out}");
+        assert!(!out.contains("Mon Mon"), "{out}");
+    }
+
+    #[test]
     fn json_lists_done_subtasks_anyway() {
         let settings = Settings {
             show_done_subtasks: false,

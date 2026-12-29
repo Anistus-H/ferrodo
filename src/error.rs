@@ -96,6 +96,9 @@ pub enum Error {
         problems: Vec<Problem>,
         /// Show every problem (`fdo config check`) instead of the first.
         every: bool,
+        /// What to run to check the file (shown unless `every`), e.g.
+        /// `run 'fdo config check' to check it`.
+        hint: String,
     },
 
     /// `fdo config init` has nowhere to write: no `--config`, no
@@ -257,11 +260,8 @@ impl Error {
             Self::DatabaseBusy => Some("another fdo is writing; try again"),
             Self::NoDataDir => Some("use --db or set FERRODO_DB"),
             Self::Config {
-                every: false,
-                problems,
-                ..
-            } if problems.len() > 1 => Some("run 'fdo config check' to see every problem"),
-            Self::Config { every: false, .. } => Some("run 'fdo config check' to check it"),
+                every: false, hint, ..
+            } => Some(hint),
             Self::NoConfigDir => Some("use --config PATH"),
             Self::ConfigNotFound { .. } => {
                 Some("check --config and FERRODO_CONFIG, or create it with 'fdo config init'")

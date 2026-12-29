@@ -56,8 +56,15 @@ pub(crate) fn date(date: Date, today: Date, format: &str) -> String {
 }
 
 /// Whether the strftime `format` shows the year: one of `%Y %y %C %G %g %D
-/// %F %x`, after any flags and width (`%-y`, `%_4Y`). `%%` is a literal `%`.
+/// %F %x`.
 fn has_year(format: &str) -> bool {
+    shows(format, "YyCGgDFx")
+}
+
+/// Whether the strftime `format` has one of the `conversions` (letters
+/// after `%`, past any flags and width: `%-y`, `%_4Y`). `%%` is a literal
+/// `%`.
+pub(crate) fn shows(format: &str, conversions: &str) -> bool {
     let mut chars = format.chars();
     while let Some(c) = chars.next() {
         if c != '%' {
@@ -67,7 +74,7 @@ fn has_year(format: &str) -> bool {
         while conversion.is_some_and(|c| "-_0^#".contains(c) || c.is_ascii_digit()) {
             conversion = chars.next();
         }
-        if conversion.is_some_and(|c| "YyCGgDFx".contains(c)) {
+        if conversion.is_some_and(|c| conversions.contains(c)) {
             return true;
         }
     }

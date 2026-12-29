@@ -293,3 +293,66 @@ fn config_commands_without_a_home() {
         .success()
         .stdout("no config directory; using the defaults\n");
 }
+
+#[test]
+fn config_init_makes_private_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    home.fdo().args(["config", "init"]).assert().success();
+    for dir in ["config", "config/ferrodo"] {
+        let mode = std::fs::metadata(home.dir.path().join(dir))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{dir}: {mode:o}");
+    }
+}
+
+#[test]
+fn config_init_writes_through_a_symlink() {
+    let home = Home::new();
+    let file = default_config(&home);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let dotfiles = home.dir.path().join("dotfiles");
+    std::fs::create_dir(&dotfiles).unwrap();
+    let real = dotfiles.join("ferrodo.toml");
+    std::fs::write(&real, "# mine\n").unwrap();
+    std::os::unix::fs::symlink(&real, &file).unwrap();
+    home.fdo()
+        .args(["config", "init", "--force"])
+        .assert()
+        .success();
+    assert!(
+        file.symlink_metadata().unwrap().is_symlink(),
+        "the link was replaced"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        ferrodo::config::DEFAULT_TEXT
+    );
+    // A dangling link (relative): init creates its target.
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("../../dotfiles/new.toml", &file).unwrap();
+    home.fdo().args(["config", "check"]).assert().success();
+    home.fdo().args(["config", "init"]).assert().success();
+    assert!(file.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(dotfiles.join("new.toml")).unwrap(),
+        ferrodo::config::DEFAULT_TEXT
+    );
+}
+
+#[test]
+fn named_config_hint_keeps_the_flag() {
+    let home = Home::new();
+    let broken = home.dir.path().join("c.toml");
+    std::fs::write(&broken, "nope = 1\n").unwrap();
+    home.fdo()
+        .args(["--config", broken.to_str().unwrap(), "list"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::ends_with(format!(
+            "hint: run 'fdo --config {} config check' to check it\n",
+            broken.display()
+        )));
+}
