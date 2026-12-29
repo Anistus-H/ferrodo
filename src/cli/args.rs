@@ -19,6 +19,14 @@ pub(crate) struct Cli {
     )]
     pub db: Option<PathBuf>,
 
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        help = "The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]"
+    )]
+    pub config: Option<PathBuf>,
+
     /// Don't print success messages (errors and warnings still print)
     #[arg(short, long, global = true)]
     pub quiet: bool,
@@ -246,6 +254,29 @@ pub(crate) enum Command {
 
     /// Undo the last change
     Undo,
+
+    /// Show, create or check the config file
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+/// What `fdo config` does.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigAction {
+    /// Show where the config file and the database are
+    Path,
+
+    /// Write a commented config file with the defaults
+    Init {
+        /// Replace the file if it exists
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Check the config file and list every problem
+    Check,
 }
 
 /// What `fdo project` and `fdo tag` do.

@@ -29,6 +29,8 @@ pub(crate) struct Output {
     pub width: Option<usize>,
     /// The timezone times are shown in.
     pub tz: TimeZone,
+    /// The strftime format dates are shown in (`ui.date_format`).
+    pub date_format: String,
 }
 
 /// Runs `command`. Listings go to `out`; success messages go to `out`
@@ -121,7 +123,7 @@ pub(crate) fn execute(
             if json {
                 return print_json(out, &TaskJson::new(&detail.task, false, &detail.subtasks));
             }
-            let lines = output::detail(&detail, service.today(), &output.tz);
+            let lines = output::detail(&detail, service.today(), output);
             return print(out, &lines, "cannot write the output");
         }
         Command::Projects { json } => return projects(service, json, output, out, err),
@@ -139,6 +141,7 @@ pub(crate) fn execute(
             vec![output::renamed("tag", &report)]
         }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
+        Command::Config { .. } => unreachable!("run before the config is loaded"),
     };
     if output.quiet {
         return Ok(());
@@ -168,14 +171,16 @@ fn list(
         "options go before the filter words",
         "e.g. fdo list --view done @work -old",
     )?;
-    let rows = service.view(&view, &filter.join(" "))?;
     if json {
+        // Scripts get the same data whatever the display settings.
+        let rows = service.view_every_subtask(&view, &filter.join(" "))?;
         let tasks: Vec<TaskJson> = rows
             .iter()
             .map(|row| TaskJson::new(&row.task, row.context, &row.subtasks))
             .collect();
         return print_json(out, &tasks);
     }
+    let rows = service.view(&view, &filter.join(" "))?;
     let lines = output::listing(&rows, layout, service.today(), output);
     if lines.is_empty() {
         note(err, output, "no tasks");
@@ -383,7 +388,7 @@ const SAVED: &str = "the change was saved, but its output could not be written";
 /// stopped listening. Any other write error is reported with `context`;
 /// after a change, that says the change was saved, so nobody retries it and
 /// makes a duplicate.
-fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
+pub(super) fn print(out: &mut impl Write, lines: &[String], context: &str) -> Result<()> {
     let written = lines
         .iter()
         .try_for_each(|line| writeln!(out, "{line}"))
@@ -445,16 +450,17 @@ mod tests {
         color: bool,
         width: Option<usize>,
     ) -> (Result<()>, String, String) {
-        run_with(service, args, color, width, &NoEditor)
+        run_with(service, args, color, width, &NoEditor, "%b %d")
     }
 
-    /// [`run_full`] with this editor.
+    /// [`run_full`] with this editor and date format.
     fn run_with(
         service: &mut TaskService,
         args: &[&str],
         color: bool,
         width: Option<usize>,
         editor: &dyn NoteEditor,
+        date_format: &str,
     ) -> (Result<()>, String, String) {
         let cli = Cli::try_parse_from(std::iter::once("fdo").chain(args.iter().copied()))
             .unwrap_or_else(|err| panic!("{args:?}: {err}"));
@@ -463,6 +469,7 @@ mod tests {
             color,
             width,
             tz: jiff::tz::TimeZone::UTC,
+            date_format: date_format.to_string(),
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let result = execute(
@@ -535,7 +542,7 @@ mod tests {
         args: &[&str],
         editor: &FakeEditor,
     ) -> (Result<()>, String) {
-        let (result, out, _) = run_with(service, args, false, None, editor);
+        let (result, out, _) = run_with(service, args, false, None, editor, "%b %d");
         (result, out)
     }
 
@@ -703,6 +710,50 @@ mod tests {
     }
 
     #[test]
+    fn date_format_applies() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "due:2026-10-19"]);
+        for args in [&["list"][..], &["upcoming"], &["show", "1"]] {
+            let (result, out, _) = run_with(&mut s, args, false, None, &NoEditor, "%d/%m");
+            result.unwrap();
+            assert!(out.contains("19/10"), "{args:?}: {out}");
+            assert!(!out.contains("Oct 19"), "{args:?}: {out}");
+        }
+        // JSON dates stay ISO.
+        let (_, out, _) = run_with(&mut s, &["list", "--json"], false, None, &NoEditor, "%d/%m");
+        assert!(out.contains("\"due\": \"2026-10-19\""), "{out}");
+    }
+
+    #[test]
+    fn weekday_formats_are_not_doubled() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "due:2026-10-19"]);
+        let (result, out, _) = run_with(&mut s, &["upcoming"], false, None, &NoEditor, "%a %d %b");
+        result.unwrap();
+        assert!(out.contains("Mon 19 Oct"), "{out}");
+        assert!(!out.contains("Mon Mon"), "{out}");
+    }
+
+    #[test]
+    fn json_lists_done_subtasks_anyway() {
+        let settings = Settings {
+            show_done_subtasks: false,
+            ..Settings::default()
+        };
+        let (_tmp, mut s) = service_with(settings);
+        ok(&mut s, &["add", "parent"]);
+        ok(&mut s, &["add", "still open", "--parent", "1"]);
+        ok(&mut s, &["add", "finished", "--parent", "1"]);
+        ok(&mut s, &["done", "3"]);
+        let table = ok(&mut s, &["list"]);
+        assert!(table.contains("still open"), "{table}");
+        assert!(!table.contains("finished"), "{table}");
+        let json = ok(&mut s, &["list", "--json"]);
+        assert!(json.contains("\"title\": \"finished\""), "{json}");
+        assert!(json.contains("\"title\": \"still open\""), "{json}");
+    }
+
+    #[test]
     fn done_auto_parent() {
         let settings = Settings {
             auto_complete_parent: true,
@@ -793,6 +844,7 @@ mod tests {
             color: false,
             width: None,
             tz: jiff::tz::TimeZone::UTC,
+            date_format: "%b %d".to_string(),
         };
         execute(
             cli.command.unwrap(),

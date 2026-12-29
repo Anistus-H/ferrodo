@@ -1,6 +1,7 @@
 //! The user's editor, for writing notes (spec §10.2).
 //!
-//! The editor is `$VISUAL`, else `$EDITOR`, else `nano` or `vi` from `PATH`.
+//! The editor is `general.editor` from the config file, else `$VISUAL`, else
+//! `$EDITOR`, else `nano` or `vi` from `PATH` (blank settings count as unset).
 //! It runs through `sh -c` as git runs it, so a setting with arguments
 //! (`code --wait`) or a quoted path works. It edits a temporary file that
 //! only the user can read, named like `fdo-12-x7k2.md`.
@@ -69,8 +70,10 @@ pub(crate) struct ShellEditor {
 /// Where the editor command comes from.
 #[derive(Debug, Clone)]
 enum Source {
-    /// Chosen from these variables when needed.
+    /// Chosen from the config and these variables when needed.
     Env {
+        /// `general.editor` and the config file it is set in.
+        configured: Option<(String, PathBuf)>,
         visual: Option<OsString>,
         editor: Option<OsString>,
         path: Option<OsString>,
@@ -81,11 +84,12 @@ enum Source {
 }
 
 impl ShellEditor {
-    /// The editor from `$VISUAL`, `$EDITOR` and `PATH`, chosen only when it
-    /// is needed.
-    pub fn from_env() -> Self {
+    /// The editor from `configured` (`general.editor` and the config file),
+    /// `$VISUAL`, `$EDITOR` and `PATH`, chosen only when it is needed.
+    pub fn from_env(configured: Option<(String, PathBuf)>) -> Self {
         Self {
             source: Source::Env {
+                configured,
                 visual: std::env::var_os("VISUAL"),
                 editor: std::env::var_os("EDITOR"),
                 path: std::env::var_os("PATH"),
@@ -101,36 +105,57 @@ impl ShellEditor {
         }
     }
 
-    fn command(&self) -> Result<String> {
+    /// The command, and the hint to give when it can't be run.
+    fn command(&self) -> Result<(String, String)> {
         match &self.source {
             Source::Env {
+                configured,
                 visual,
                 editor,
                 path,
-            } => resolve(visual.as_deref(), editor.as_deref(), path.as_deref()),
+            } => resolve(
+                configured
+                    .as_ref()
+                    .map(|(command, file)| (command.as_str(), file.as_path())),
+                visual.as_deref(),
+                editor.as_deref(),
+                path.as_deref(),
+            ),
             #[cfg(test)]
-            Source::Command(command) => Ok(command.clone()),
+            Source::Command(command) => Ok((command.clone(), VARIABLES_HINT.to_string())),
         }
     }
 }
 
-/// The editor command: the first non-empty of `visual` and `editor`, else
-/// `nano` or `vi` if one is an executable file in a `path` directory.
+/// The hint when the editor came from `$VISUAL`, `$EDITOR` or `PATH`.
+const VARIABLES_HINT: &str = "check $VISUAL or $EDITOR";
+
+/// The editor command and the hint for when it can't be run: `configured`
+/// (`general.editor` and its config file), else the first non-blank of
+/// `visual` and `editor`, else `nano` or `vi` if one is an executable file in
+/// a `path` directory. (The config never holds a blank editor.)
 ///
 /// # Errors
 ///
 /// [`Error::Editor`] when there is none, or a variable isn't UTF-8.
 pub(crate) fn resolve(
+    configured: Option<(&str, &Path)>,
     visual: Option<&OsStr>,
     editor: Option<&OsStr>,
     path: Option<&OsStr>,
-) -> Result<String> {
+) -> Result<(String, String)> {
+    if let Some((command, file)) = configured {
+        let hint = format!("check general.editor in {}", file.display());
+        return Ok((command.to_string(), hint));
+    }
+    let blank = |value: &OsStr| value.to_str().is_some_and(|text| text.trim().is_empty());
     for (var, value) in [("$VISUAL", visual), ("$EDITOR", editor)] {
-        if let Some(value) = value.filter(|value| !value.is_empty()) {
-            return value.to_str().map(str::to_string).ok_or(Error::Editor {
+        if let Some(value) = value.filter(|value| !blank(value)) {
+            let command = value.to_str().ok_or(Error::Editor {
                 reason: format!("{var} is not valid UTF-8"),
-                hint: Some("check $VISUAL or $EDITOR".to_string()),
-            });
+                hint: Some(VARIABLES_HINT.to_string()),
+            })?;
+            return Ok((command.to_string(), VARIABLES_HINT.to_string()));
         }
     }
     let dirs: Vec<PathBuf> = path
@@ -139,7 +164,7 @@ pub(crate) fn resolve(
     ["nano", "vi"]
         .into_iter()
         .find(|name| dirs.iter().any(|dir| is_executable(&dir.join(name))))
-        .map(str::to_string)
+        .map(|name| (name.to_string(), VARIABLES_HINT.to_string()))
         .ok_or(Error::Editor {
             reason: "no editor found".to_string(),
             hint: Some("set $VISUAL or $EDITOR".to_string()),
@@ -154,7 +179,7 @@ fn is_executable(path: &Path) -> bool {
 
 impl NoteEditor for ShellEditor {
     fn edit(&self, initial: &str, name: &str) -> Result<Option<Draft>> {
-        let command = self.command()?;
+        let (command, hint) = self.command()?;
         // Editors expect a final newline; written back unchanged, it is not
         // a change.
         let written = if initial.is_empty() {
@@ -168,7 +193,7 @@ impl NoteEditor for ShellEditor {
         })?;
         let cannot_run = || Error::Editor {
             reason: format!("cannot run the editor \"{command}\""),
-            hint: Some("check $VISUAL or $EDITOR".to_string()),
+            hint: Some(hint.clone()),
         };
         // `"$@"` passes the file as one argument, after whatever arguments
         // the command itself has.
@@ -247,6 +272,65 @@ mod tests {
         OsStr::new(s)
     }
 
+    /// The command [`resolve`] picks.
+    fn command(
+        configured: Option<(&str, &Path)>,
+        visual: Option<&OsStr>,
+        editor: Option<&OsStr>,
+        path: Option<&OsStr>,
+    ) -> String {
+        resolve(configured, visual, editor, path).unwrap().0
+    }
+
+    #[test]
+    fn config_editor_wins() {
+        let config = Path::new("/x/config.toml");
+        assert_eq!(
+            resolve(Some(("code --wait", config)), Some(os("vim")), None, None).unwrap(),
+            (
+                "code --wait".to_string(),
+                "check general.editor in /x/config.toml".to_string()
+            )
+        );
+        assert_eq!(
+            resolve(None, Some(os("vim")), None, None).unwrap(),
+            ("vim".to_string(), "check $VISUAL or $EDITOR".to_string())
+        );
+    }
+
+    #[test]
+    fn blank_variables_are_skipped() {
+        assert_eq!(
+            command(None, Some(os("  ")), Some(os("nano")), None),
+            "nano"
+        );
+        assert_eq!(command(None, Some(os("\t")), Some(os("vim")), None), "vim");
+    }
+
+    #[test]
+    fn hint_names_the_source() {
+        let configured = ShellEditor::from_env(Some((
+            "/nonexistent/editor".to_string(),
+            PathBuf::from("/x/config.toml"),
+        )));
+        let err = configured.edit("", "12").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "cannot run the editor \"/nonexistent/editor\""
+        );
+        assert_eq!(err.hint(), Some("check general.editor in /x/config.toml"));
+        let from_visual = ShellEditor {
+            source: Source::Env {
+                configured: None,
+                visual: Some("/nonexistent/editor".into()),
+                editor: None,
+                path: None,
+            },
+        };
+        let err = from_visual.edit("", "12").unwrap_err();
+        assert_eq!(err.hint(), Some("check $VISUAL or $EDITOR"));
+    }
+
     /// An executable (or not) file `name` in `dir`.
     fn program(dir: &Path, name: &str, mode: u32) {
         let path = dir.join(name);
@@ -259,13 +343,13 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let path = empty.path().as_os_str();
         assert_eq!(
-            resolve(Some(os("code --wait")), Some(os("vim")), None).unwrap(),
+            command(None, Some(os("code --wait")), Some(os("vim")), None),
             "code --wait"
         );
-        assert_eq!(resolve(Some(os("")), Some(os("vim")), None).unwrap(), "vim");
-        assert_eq!(resolve(None, Some(os("vim")), None).unwrap(), "vim");
+        assert_eq!(command(None, Some(os("")), Some(os("vim")), None), "vim");
+        assert_eq!(command(None, None, Some(os("vim")), None), "vim");
         for (visual, editor) in [(None, None), (Some(os("")), Some(os("")))] {
-            let err = resolve(visual, editor, Some(path)).unwrap_err();
+            let err = resolve(None, visual, editor, Some(path)).unwrap_err();
             assert_eq!(err.to_string(), "no editor found");
             assert_eq!(err.hint(), Some("set $VISUAL or $EDITOR"));
             assert_eq!(err.exit_code(), 1);
@@ -278,9 +362,9 @@ mod tests {
         let path = Some(dir.path().as_os_str());
         program(dir.path(), "nano", 0o644);
         program(dir.path(), "vi", 0o755);
-        assert_eq!(resolve(None, None, path).unwrap(), "vi");
+        assert_eq!(command(None, None, None, path), "vi");
         program(dir.path(), "nano", 0o755);
-        assert_eq!(resolve(None, None, path).unwrap(), "nano");
+        assert_eq!(command(None, None, None, path), "nano");
     }
 
     #[test]

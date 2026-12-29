@@ -3,6 +3,7 @@
 
 mod args;
 mod commands;
+mod config_commands;
 mod editor;
 mod format;
 mod output;
@@ -15,10 +16,11 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 
 use crate::clock;
+use crate::config;
 use crate::error::{Error, Result};
-use crate::service::{Settings, TaskService};
+use crate::service::TaskService;
 use crate::store::Store;
-use args::{Cli, ColorChoice};
+use args::{Cli, ColorChoice, Command};
 use commands::Output;
 
 /// Runs `fdo` with the process's arguments and environment. Argument errors
@@ -41,6 +43,23 @@ pub fn main() -> Result<()> {
             hint: Some("see 'fdo --help'"),
         });
     };
+    let config_path = config::config_path(
+        cli.config,
+        std::env::var_os(CONFIG_VAR),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    if let Command::Config { action } = command {
+        let db = db_path(cli.db, std::env::var_os(DB_VAR)).ok();
+        return config_commands::run(
+            &action,
+            &config_path,
+            db,
+            cli.quiet,
+            &mut io::stdout().lock(),
+        );
+    }
+    let config = config::load(&config_path)?;
     let path = db_path(cli.db, std::env::var_os(DB_VAR))?;
     let clock = clock::from_env()?;
     if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
@@ -50,21 +69,22 @@ pub fn main() -> Result<()> {
         }
     }
     let store = Store::open(&path)?;
-    let mut service = TaskService::new(store, clock, Settings::default());
-    let output = output_for(cli.quiet, cli.color);
+    let mut service = TaskService::new(store, clock, config.settings());
+    let output = output_for(cli.quiet, cli.color, config.date_format.clone());
     commands::execute(
         command,
         &mut service,
         &output,
-        &editor::ShellEditor::from_env(),
+        &editor::ShellEditor::from_env(config.editor.zip(config_path.path)),
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     )
 }
 
-/// How to print: color per `--color` and `NO_COLOR` (spec §10.1), and the
-/// terminal's width when stdout is a terminal (80 if it can't be read).
-fn output_for(quiet: bool, color: ColorChoice) -> Output {
+/// How to print: color per `--color` and `NO_COLOR` (spec §10.1), the
+/// terminal's width when stdout is a terminal (80 if it can't be read), and
+/// dates in `date_format`.
+fn output_for(quiet: bool, color: ColorChoice, date_format: String) -> Output {
     let terminal = io::stdout().is_terminal();
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
     let color = match color {
@@ -80,6 +100,7 @@ fn output_for(quiet: bool, color: ColorChoice) -> Output {
         color,
         width,
         tz: jiff::tz::TimeZone::system(),
+        date_format,
     }
 }
 
@@ -94,6 +115,10 @@ fn data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<P
 
 /// The variable that sets the database path when `--db` is not given.
 const DB_VAR: &str = "FERRODO_DB";
+
+/// The variable that sets the config file when `--config` is not given.
+/// Read by fdo, not by clap, so an empty value counts as unset.
+const CONFIG_VAR: &str = "FERRODO_CONFIG";
 
 /// The database path: `--db`, else `FERRODO_DB` (an empty value counts as
 /// unset, like `FERRODO_NOW`), else `<data dir>/ferrodo/ferrodo.db`

@@ -1,0 +1,869 @@
+//! The configuration file, `config.toml`: its settings and how it is checked.
+//!
+//! The file is parsed into a table that remembers where each key and value
+//! is, then checked here, so every message is ferrodo's own and names the
+//! line and column. An unknown section or key is an error (it is usually a
+//! typo), with a suggestion when a known name is close.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use toml::Spanned;
+use toml::de::{DeString, DeTable, DeValue};
+
+use crate::error::{Error, Result};
+use crate::service::Settings;
+
+/// The sections, and the settings each one holds, in the order they are
+/// suggested in.
+const SECTIONS: [(&str, &[&str]); 2] = [
+    ("general", &["auto_complete_parent", "editor", "undo_depth"]),
+    ("ui", &["date_format", "show_done_subtasks"]),
+];
+
+/// `ui.date_format` when the file doesn't set it: `Oct 04`.
+pub const DEFAULT_DATE_FORMAT: &str = "%b %d";
+
+/// What `fdo config init` writes: every setting at its default, commented
+/// out, so a user's file holds only what they changed.
+pub const DEFAULT_TEXT: &str = r##"# ferrodo configuration. Each setting is shown at its default, commented out:
+# remove the "# " in front of a setting to change it.
+# 'fdo config check' checks this file.
+
+[general]
+# Complete a parent task when its last open subtask is completed.
+# auto_complete_parent = false
+
+# The editor for notes, e.g. "nano" or "code --wait". Empty: $VISUAL, then $EDITOR.
+# editor = ""
+
+# How many changes 'fdo undo' can go back, from 1 to 10000.
+# undo_depth = 100
+
+[ui]
+# How due and done dates are shown (strftime, e.g. "%d/%m"). For other years,
+# the year is added when the format has none.
+# date_format = "%b %d"
+
+# List done subtasks under their parent.
+# show_done_subtasks = true
+"##;
+
+/// The allowed `undo_depth` values.
+const UNDO_DEPTH: std::ops::RangeInclusive<usize> = 1..=10_000;
+
+/// The settings, with their defaults when the file doesn't set them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// `general.auto_complete_parent`: complete a parent when its last open
+    /// subtask is completed.
+    pub auto_complete_parent: bool,
+    /// `general.editor`: the editor command for notes; `None` when empty or
+    /// blank, so `$VISUAL` and `$EDITOR` decide.
+    pub editor: Option<String>,
+    /// `general.undo_depth`: how many operations `undo` can go back.
+    pub undo_depth: usize,
+    /// `ui.date_format`: the strftime format due and done dates are shown in.
+    pub date_format: String,
+    /// `ui.show_done_subtasks`: list done subtasks under their parent.
+    pub show_done_subtasks: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let settings = Settings::default();
+        Self {
+            auto_complete_parent: settings.auto_complete_parent,
+            editor: None,
+            undo_depth: settings.undo_depth,
+            date_format: DEFAULT_DATE_FORMAT.to_string(),
+            show_done_subtasks: settings.show_done_subtasks,
+        }
+    }
+}
+
+/// One mistake in the file, at a line and column (both from 1; the column
+/// counts characters).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.line, self.column, self.message)
+    }
+}
+
+/// Where the config file is, and whether the user named it (`--config` or
+/// `FERRODO_CONFIG`) rather than it being the default location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigPath {
+    /// `None` when there is no default location (no usable home).
+    pub path: Option<PathBuf>,
+    pub explicit: bool,
+}
+
+/// The config file: `flag` (`--config`), else `env` (`FERRODO_CONFIG`; empty
+/// counts as unset), else `config.toml` in `ferrodo/` under an absolute
+/// `xdg_config_home`, else under `home/.config`.
+#[must_use]
+pub fn config_path(
+    flag: Option<PathBuf>,
+    env: Option<OsString>,
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> ConfigPath {
+    if let Some(path) = flag.or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from)) {
+        return ConfigPath {
+            path: Some(path),
+            explicit: true,
+        };
+    }
+    let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
+    let dir = absolute(xdg_config_home).or_else(|| absolute(home).map(|home| home.join(".config")));
+    ConfigPath {
+        path: dir.map(|dir| dir.join("ferrodo").join("config.toml")),
+        explicit: false,
+    }
+}
+
+/// The settings from the file at `path`: the defaults when there is no file
+/// at the default location.
+///
+/// # Errors
+///
+/// [`Error::ConfigNotFound`] when a file the user named is missing,
+/// [`Error::Io`] when it can't be read or isn't UTF-8, and [`Error::Config`]
+/// with every problem in it.
+pub fn load(path: &ConfigPath) -> Result<Config> {
+    let Some(file) = &path.path else {
+        return Ok(Config::default());
+    };
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !path.explicit => {
+            return Ok(Config::default());
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::ConfigNotFound { path: file.clone() });
+        }
+        Err(source) => {
+            return Err(Error::Io {
+                context: format!("cannot read the config file {}", file.display()),
+                source,
+            });
+        }
+    };
+    Config::parse(&text).map_err(|problems| {
+        // A file named with --config or FERRODO_CONFIG is named in the hint
+        // too, or `fdo config check` would check the default one.
+        let check = if path.explicit {
+            check_command(file)
+        } else {
+            "fdo config check".to_string()
+        };
+        let what = if problems.len() > 1 {
+            "see every problem"
+        } else {
+            "check it"
+        };
+        Error::Config {
+            path: file.clone(),
+            problems,
+            every: false,
+            hint: format!("run '{check}' to {what}"),
+        }
+    })
+}
+
+/// `fdo --config <file> config check`, with the path in double quotes (and
+/// `\`, `"`, `$` and `` ` `` escaped) unless it is plain enough to paste
+/// into a shell as it is.
+fn check_command(file: &Path) -> String {
+    let text = file.display().to_string();
+    let plain = text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%=".contains(c));
+    let shown = if plain {
+        text
+    } else {
+        let mut quoted = String::from("\"");
+        for c in text.chars() {
+            if matches!(c, '\\' | '"' | '$' | '`') {
+                quoted.push('\\');
+            }
+            quoted.push(c);
+        }
+        quoted.push('"');
+        quoted
+    };
+    format!("fdo --config {shown} config check")
+}
+
+impl Config {
+    /// The settings in `text`, a whole `config.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Every problem in the file, in file order. A TOML syntax error is
+    /// reported alone, since the rest of the file can't be read reliably.
+    pub fn parse(text: &str) -> Result<Config, Vec<Problem>> {
+        let table = DeTable::parse(text).map_err(|err| {
+            let offset = err.span().map_or(0, |span| span.start);
+            vec![problem(text, offset, err.message().trim().to_string())]
+        })?;
+        let mut checker = Checker {
+            config: Config::default(),
+            found: Vec::new(),
+        };
+        for (key, value) in table.get_ref() {
+            checker.top(key, value);
+        }
+        if checker.found.is_empty() {
+            return Ok(checker.config);
+        }
+        // The table's keys are sorted by name, not by where they are.
+        checker.found.sort_by_key(|(offset, _)| *offset);
+        Err(checker
+            .found
+            .into_iter()
+            .map(|(offset, message)| problem(text, offset, message))
+            .collect())
+    }
+
+    /// The settings the service uses.
+    #[must_use]
+    pub fn settings(&self) -> Settings {
+        Settings {
+            undo_depth: self.undo_depth,
+            auto_complete_parent: self.auto_complete_parent,
+            show_done_subtasks: self.show_done_subtasks,
+        }
+    }
+}
+
+/// Walks the parsed table, filling in the settings and noting problems by
+/// byte offset.
+struct Checker {
+    config: Config,
+    found: Vec<(usize, String)>,
+}
+
+type Key<'i> = Spanned<DeString<'i>>;
+type Value<'i> = Spanned<DeValue<'i>>;
+
+impl Checker {
+    fn report(&mut self, offset: usize, message: String) {
+        self.found.push((offset, message));
+    }
+
+    /// A key at the top of the file: a section, or a misplaced setting.
+    fn top(&mut self, key: &Key<'_>, value: &Value<'_>) {
+        let name = key.get_ref().as_ref();
+        let at = key.span().start;
+        if let Some((section, _)) = SECTIONS.iter().find(|(section, _)| *section == name) {
+            match value.get_ref() {
+                DeValue::Table(table) => {
+                    for (key, value) in table {
+                        self.setting(section, key, value);
+                    }
+                }
+                _ => self.report(at, format!("[{section}] must be a section")),
+            }
+        } else if let Some(home) = section_of(name) {
+            self.report(at, format!("{name:?} belongs in [{home}]"));
+        } else if value.get_ref().is_table() {
+            let names = SECTIONS.map(|(section, _)| section);
+            let message = match closest(name, &names) {
+                Some(near) => format!(
+                    "unknown section [{}] (did you mean [{near}]?)",
+                    name.escape_debug()
+                ),
+                None => format!("unknown section [{}]", name.escape_debug()),
+            };
+            self.report(at, message);
+        } else {
+            self.report(
+                at,
+                format!("unknown key {name:?} (settings go in [general] or [ui])"),
+            );
+        }
+    }
+
+    /// A key inside `section`.
+    fn setting(&mut self, section: &str, key: &Key<'_>, value: &Value<'_>) {
+        let name = key.get_ref().as_ref();
+        let own = SECTIONS
+            .iter()
+            .find(|(s, _)| *s == section)
+            .map_or(&[][..], |(_, keys)| keys);
+        if !own.contains(&name) {
+            let at = key.span().start;
+            let message = if let Some(home) = section_of(name) {
+                format!("{name:?} belongs in [{home}]")
+            } else if let Some(near) = closest(name, own) {
+                format!("unknown key {name:?} in [{section}] (did you mean {near:?}?)")
+            } else {
+                format!("unknown key {name:?} in [{section}]")
+            };
+            self.report(at, message);
+            return;
+        }
+        let at = value.span().start;
+        let value = value.get_ref();
+        match name {
+            "auto_complete_parent" | "show_done_subtasks" => match value.as_bool() {
+                Some(on) if name == "auto_complete_parent" => {
+                    self.config.auto_complete_parent = on;
+                }
+                Some(on) => self.config.show_done_subtasks = on,
+                None => self.report(at, format!("{name} must be true or false")),
+            },
+            "undo_depth" => {
+                let depth = value
+                    .as_integer()
+                    .and_then(|int| i64::from_str_radix(int.as_str(), int.radix()).ok())
+                    .and_then(|int| usize::try_from(int).ok())
+                    .filter(|depth| UNDO_DEPTH.contains(depth));
+                match depth {
+                    Some(depth) => self.config.undo_depth = depth,
+                    None => self.report(
+                        at,
+                        format!(
+                            "undo_depth must be a whole number from {} to {}",
+                            UNDO_DEPTH.start(),
+                            UNDO_DEPTH.end()
+                        ),
+                    ),
+                }
+            }
+            "editor" => match value.as_str() {
+                Some(editor) => {
+                    self.config.editor = (!editor.trim().is_empty()).then(|| editor.to_string());
+                }
+                None => self.report(
+                    at,
+                    "editor must be a string, e.g. \"nano\" or \"code --wait\"".to_string(),
+                ),
+            },
+            "date_format" => match value.as_str() {
+                Some(format) => match date_format_problem(format) {
+                    None => self.config.date_format = format.to_string(),
+                    Some(message) => self.report(at, message),
+                },
+                None => self.report(
+                    at,
+                    "date_format must be a string, e.g. \"%b %d\"".to_string(),
+                ),
+            },
+            _ => unreachable!("every known setting is handled"),
+        }
+    }
+}
+
+/// The section a setting belongs in, if `name` is a setting.
+fn section_of(name: &str) -> Option<&'static str> {
+    SECTIONS
+        .iter()
+        .find(|(_, keys)| keys.contains(&name))
+        .map(|(section, _)| *section)
+}
+
+/// What's wrong with a `date_format`, judged by formatting a sample date.
+fn date_format_problem(format: &str) -> Option<String> {
+    let shown = format.escape_debug();
+    match jiff::fmt::strtime::format(format, jiff::civil::date(2026, 10, 4)) {
+        Err(_) => Some(format!(
+            "date_format \"{shown}\" is not a date format (see strftime; dates have no time of day)"
+        )),
+        Ok(text) if text.is_empty() => Some(format!("date_format \"{shown}\" prints nothing")),
+        Ok(text) if text.chars().any(char::is_control) => {
+            Some(format!("date_format \"{shown}\" prints control characters"))
+        }
+        Ok(_) => None,
+    }
+}
+
+/// The first of `names` at most two edits away from `name`, case ignored.
+fn closest<'a>(name: &str, names: &[&'a str]) -> Option<&'a str> {
+    names
+        .iter()
+        .map(|candidate| (distance(name, candidate), *candidate))
+        .filter(|(edits, _)| *edits <= 2)
+        .min_by_key(|(edits, _)| *edits)
+        .map(|(_, candidate)| candidate)
+}
+
+/// The Levenshtein distance between `a` and `b`, case ignored.
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let replace = previous[j] + usize::from(ca != cb);
+            current.push(replace.min(previous[j + 1] + 1).min(current[j] + 1));
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+/// A problem at byte `offset` of `text`.
+fn problem(text: &str, offset: usize, message: String) -> Problem {
+    let before = text.get(..offset).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    Problem {
+        line: before.matches('\n').count() + 1,
+        column: before[line_start..].chars().count() + 1,
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each problem of `text` as printed, or nothing when it's fine.
+    fn problems(text: &str) -> Vec<String> {
+        match Config::parse(text) {
+            Ok(_) => Vec::new(),
+            Err(problems) => problems.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn parsed(text: &str) -> Config {
+        Config::parse(text).unwrap()
+    }
+
+    fn path_of(
+        flag: Option<&str>,
+        env: Option<&str>,
+        xdg: Option<&str>,
+        home: Option<&str>,
+    ) -> ConfigPath {
+        config_path(
+            flag.map(PathBuf::from),
+            env.map(OsString::from),
+            xdg.map(OsString::from),
+            home.map(OsString::from),
+        )
+    }
+
+    #[test]
+    fn config_path_order() {
+        let found = |path: &str, explicit| ConfigPath {
+            path: Some(PathBuf::from(path)),
+            explicit,
+        };
+        let all = path_of(
+            Some("/f.toml"),
+            Some("/e.toml"),
+            Some("/xdg"),
+            Some("/home/me"),
+        );
+        assert_eq!(all, found("/f.toml", true));
+        assert_eq!(
+            path_of(None, Some("/e.toml"), Some("/xdg"), Some("/home/me")),
+            found("/e.toml", true)
+        );
+        // An empty variable counts as unset.
+        assert_eq!(
+            path_of(None, Some(""), Some("/xdg"), Some("/home/me")),
+            found("/xdg/ferrodo/config.toml", false)
+        );
+        // A relative or empty XDG_CONFIG_HOME falls back to ~/.config.
+        for xdg in [None, Some(""), Some("relative")] {
+            assert_eq!(
+                path_of(None, None, xdg, Some("/home/me")),
+                found("/home/me/.config/ferrodo/config.toml", false)
+            );
+        }
+        for home in [None, Some(""), Some("relative")] {
+            assert_eq!(
+                path_of(None, None, None, home),
+                ConfigPath {
+                    path: None,
+                    explicit: false
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn load_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("config.toml");
+        let default = ConfigPath {
+            path: Some(missing.clone()),
+            explicit: false,
+        };
+        assert_eq!(load(&default).unwrap(), Config::default());
+        let none = ConfigPath {
+            path: None,
+            explicit: false,
+        };
+        assert_eq!(load(&none).unwrap(), Config::default());
+        let explicit = ConfigPath {
+            path: Some(missing.clone()),
+            explicit: true,
+        };
+        let err = load(&explicit).unwrap_err();
+        assert!(matches!(err, Error::ConfigNotFound { .. }), "{err:?}");
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(
+            err.report(),
+            format!(
+                "error: config file {} not found\n\
+                 hint: check --config and FERRODO_CONFIG, or create it with 'fdo config init'",
+                missing.display()
+            )
+        );
+    }
+
+    #[test]
+    fn load_reads_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[general]\nundo_depth = 3\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file),
+            explicit: false,
+        };
+        assert_eq!(load(&path).unwrap().undo_depth, 3);
+    }
+
+    #[test]
+    fn load_reports_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[ui]\nsidebr = 1\nzz = 2\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file.clone()),
+            explicit: false,
+        };
+        let err = load(&path).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        let shown = file.display();
+        assert_eq!(
+            err.report(),
+            format!(
+                "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+                 hint: run 'fdo config check' to see every problem"
+            )
+        );
+        let Error::Config {
+            path: file_path,
+            problems,
+            hint,
+            ..
+        } = err
+        else {
+            panic!("not a config error");
+        };
+        let every = Error::Config {
+            path: file_path,
+            problems,
+            every: true,
+            hint,
+        };
+        assert_eq!(
+            every.report(),
+            format!(
+                "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+                 error: {shown}:3:1: unknown key \"zz\" in [ui]"
+            )
+        );
+        // One problem: the hint says so.
+        std::fs::write(&file, "[ui]\nsidebr = 1\n").unwrap();
+        assert_eq!(
+            load(&path).unwrap_err().hint(),
+            Some("run 'fdo config check' to check it")
+        );
+    }
+
+    #[test]
+    fn named_file_hint_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("my config.toml");
+        std::fs::write(&file, "[ui]\nsidebr = 1\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file.clone()),
+            explicit: true,
+        };
+        let hint = load(&path).unwrap_err().hint().map(str::to_string);
+        assert_eq!(
+            hint.as_deref(),
+            Some(
+                format!(
+                    "run 'fdo --config \"{}\" config check' to check it",
+                    file.display()
+                )
+                .as_str()
+            )
+        );
+        assert_eq!(
+            check_command(Path::new("/a/c.toml")),
+            "fdo --config /a/c.toml config check"
+        );
+        assert_eq!(
+            check_command(Path::new("/a/$x\"y.toml")),
+            "fdo --config \"/a/\\$x\\\"y.toml\" config check"
+        );
+    }
+
+    #[test]
+    fn unreadable_file_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, b"[ui]\ndate_format = \"\xff\"\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file.clone()),
+            explicit: false,
+        };
+        let err = load(&path).unwrap_err();
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+        assert!(
+            err.report().starts_with(&format!(
+                "error: cannot read the config file {}: ",
+                file.display()
+            )),
+            "{}",
+            err.report()
+        );
+    }
+
+    #[test]
+    fn default_text_is_the_defaults() {
+        assert_eq!(parsed(DEFAULT_TEXT), Config::default());
+        // Uncommenting every setting changes nothing either.
+        let mut uncommented = String::new();
+        for line in DEFAULT_TEXT.lines() {
+            let setting = line
+                .strip_prefix("# ")
+                .filter(|rest| rest.contains(" = ") && rest.starts_with(char::is_lowercase));
+            uncommented.push_str(setting.unwrap_or(line));
+            uncommented.push('\n');
+        }
+        assert_eq!(uncommented.matches(" = ").count(), 5, "{uncommented}");
+        assert_eq!(parsed(&uncommented), Config::default());
+    }
+
+    #[test]
+    fn empty_text_gives_defaults() {
+        assert_eq!(parsed(""), Config::default());
+        assert_eq!(parsed("# only a comment\n\n"), Config::default());
+        let defaults = Config::default();
+        assert!(!defaults.auto_complete_parent);
+        assert_eq!(defaults.editor, None);
+        assert_eq!(defaults.undo_depth, 100);
+        assert_eq!(defaults.date_format, "%b %d");
+        assert!(defaults.show_done_subtasks);
+    }
+
+    #[test]
+    fn every_setting_is_read() {
+        let config = parsed(
+            "[general]\nauto_complete_parent = true\neditor = \"code --wait\"\nundo_depth = 7\n\
+             [ui]\ndate_format = \"%d/%m\"\nshow_done_subtasks = false\n",
+        );
+        assert_eq!(
+            config,
+            Config {
+                auto_complete_parent: true,
+                editor: Some("code --wait".to_string()),
+                undo_depth: 7,
+                date_format: "%d/%m".to_string(),
+                show_done_subtasks: false,
+            }
+        );
+        assert_eq!(
+            config.settings(),
+            Settings {
+                undo_depth: 7,
+                auto_complete_parent: true,
+                show_done_subtasks: false,
+            }
+        );
+        assert_eq!(parsed("[general]\neditor = \"  \"\n").editor, None);
+        assert_eq!(parsed("[general]\neditor = \"\"\n").editor, None);
+    }
+
+    #[test]
+    fn syntax_error_has_a_position() {
+        let found = problems("[general]\nundo_depth = \n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("2:"), "{found:?}");
+        assert!(!found[0].contains('\n'), "{found:?}");
+    }
+
+    #[test]
+    fn unknown_section_and_keys() {
+        assert_eq!(
+            problems("[uii]\n"),
+            ["1:2: unknown section [uii] (did you mean [ui]?)"]
+        );
+        assert_eq!(
+            problems("[ui]\nsidebr = true\n"),
+            ["2:1: unknown key \"sidebr\" in [ui]"]
+        );
+        assert_eq!(
+            problems("[ui]\ndate_fromat = \"%d\"\n"),
+            ["2:1: unknown key \"date_fromat\" in [ui] (did you mean \"date_format\"?)"]
+        );
+        assert_eq!(
+            problems("[ui]\neditor = \"vi\"\n"),
+            ["2:1: \"editor\" belongs in [general]"]
+        );
+        assert_eq!(
+            problems("x = 1\n"),
+            ["1:1: unknown key \"x\" (settings go in [general] or [ui])"]
+        );
+        assert_eq!(
+            problems("editor = \"vi\"\n"),
+            ["1:1: \"editor\" belongs in [general]"]
+        );
+        assert_eq!(
+            problems("[General]\n"),
+            ["1:2: unknown section [General] (did you mean [general]?)"]
+        );
+    }
+
+    #[test]
+    fn wrong_values() {
+        assert_eq!(
+            problems("[general]\nauto_complete_parent = \"yes\"\n"),
+            ["2:24: auto_complete_parent must be true or false"]
+        );
+        assert_eq!(
+            problems("[ui]\nshow_done_subtasks = 1\n"),
+            ["2:22: show_done_subtasks must be true or false"]
+        );
+        assert_eq!(
+            problems("[general]\neditor = 3\n"),
+            ["2:10: editor must be a string, e.g. \"nano\" or \"code --wait\""]
+        );
+        assert_eq!(
+            problems("[ui]\ndate_format = 1\n"),
+            ["2:15: date_format must be a string, e.g. \"%b %d\""]
+        );
+    }
+
+    #[test]
+    fn date_formats() {
+        assert_eq!(
+            parsed("[ui]\ndate_format = \"%d/%m\"\n").date_format,
+            "%d/%m"
+        );
+        for format in ["%Q", "%H:%M", "%"] {
+            assert_eq!(
+                problems(&format!("[ui]\ndate_format = \"{format}\"\n")),
+                [format!(
+                    "2:15: date_format \"{format}\" is not a date format \
+                     (see strftime; dates have no time of day)"
+                )],
+            );
+        }
+        assert_eq!(
+            problems("[ui]\ndate_format = \"\"\n"),
+            ["2:15: date_format \"\" prints nothing"]
+        );
+        assert_eq!(
+            problems("[ui]\ndate_format = \"%d\\n\"\n"),
+            ["2:15: date_format \"%d\\n\" prints control characters"]
+        );
+    }
+
+    #[test]
+    fn several_problems_in_file_order() {
+        // Sorted by key the order would be "aaa", "show_done_subtasks", "zzz".
+        let text = "[ui]\nzzz = 1\nshow_done_subtasks = true\naaa = 2\n\
+                    [general]\nundo_depth = 5\nauto_complete_parent = 0\n";
+        assert_eq!(
+            problems(text),
+            [
+                "2:1: unknown key \"zzz\" in [ui]",
+                "4:1: unknown key \"aaa\" in [ui]",
+                "7:24: auto_complete_parent must be true or false",
+            ]
+        );
+    }
+
+    #[test]
+    fn columns_count_characters() {
+        assert_eq!(
+            problems("[general]\neditor = \"é\" ; x\n"),
+            problems("[general]\neditor = \"e\" ; x\n"),
+        );
+        // "ü" is two bytes: counting bytes would put "sidebr" at 18.
+        assert_eq!(
+            problems("ui = { \"ü\" = 1, sidebr = 2 }\n"),
+            [
+                "1:8: unknown key \"ü\" in [ui]",
+                "1:17: unknown key \"sidebr\" in [ui]"
+            ]
+        );
+    }
+
+    #[test]
+    fn crlf_lines() {
+        assert_eq!(
+            problems("[ui]\r\n\r\nsidebr = true\r\n"),
+            ["3:1: unknown key \"sidebr\" in [ui]"]
+        );
+        assert!(!parsed("[ui]\r\nshow_done_subtasks = false\r\n").show_done_subtasks);
+    }
+
+    #[test]
+    fn dotted_and_inline_forms() {
+        assert_eq!(parsed("general.undo_depth = 5\n").undo_depth, 5);
+        assert_eq!(parsed("ui = { date_format = \"%d\" }\n").date_format, "%d");
+        assert_eq!(
+            problems("ui = { sidebr = true }\n"),
+            ["1:8: unknown key \"sidebr\" in [ui]"]
+        );
+    }
+
+    #[test]
+    fn undo_depth_edges() {
+        let depth = |value: &str| Config::parse(&format!("[general]\nundo_depth = {value}\n"));
+        assert_eq!(depth("1").unwrap().undo_depth, 1);
+        assert_eq!(depth("10000").unwrap().undo_depth, 10000);
+        assert_eq!(depth("0x10").unwrap().undo_depth, 16);
+        assert_eq!(depth("1_000").unwrap().undo_depth, 1000);
+        for bad in [
+            "0",
+            "10001",
+            "-1",
+            "\"100\"",
+            "1e3",
+            "99999999999999999999",
+            "true",
+        ] {
+            let found = problems(&format!("[general]\nundo_depth = {bad}\n"));
+            assert_eq!(
+                found,
+                ["2:14: undo_depth must be a whole number from 1 to 10000"],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn sections_must_be_tables() {
+        assert_eq!(
+            problems("general = 1\n"),
+            ["1:1: [general] must be a section"]
+        );
+        assert_eq!(
+            problems("[[general]]\nundo_depth = 5\n"),
+            ["1:3: [general] must be a section"]
+        );
+    }
+}
