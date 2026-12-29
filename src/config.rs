@@ -5,11 +5,15 @@
 //! line and column. An unknown section or key is an error (it is usually a
 //! typo), with a suggestion when a known name is close.
 
+use std::ffi::OsString;
 use std::fmt;
+use std::io;
+use std::path::PathBuf;
 
 use toml::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
 
+use crate::error::{Error, Result};
 use crate::service::Settings;
 
 /// The sections, and the settings each one holds, in the order they are
@@ -65,6 +69,73 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}: {}", self.line, self.column, self.message)
     }
+}
+
+/// Where the config file is, and whether the user named it (`--config` or
+/// `FERRODO_CONFIG`) rather than it being the default location.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigPath {
+    /// `None` when there is no default location (no usable home).
+    pub path: Option<PathBuf>,
+    pub explicit: bool,
+}
+
+/// The config file: `flag` (`--config`), else `env` (`FERRODO_CONFIG`; empty
+/// counts as unset), else `config.toml` in `ferrodo/` under an absolute
+/// `xdg_config_home`, else under `home/.config`.
+#[must_use]
+pub fn config_path(
+    flag: Option<PathBuf>,
+    env: Option<OsString>,
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> ConfigPath {
+    if let Some(path) = flag.or_else(|| env.filter(|v| !v.is_empty()).map(PathBuf::from)) {
+        return ConfigPath {
+            path: Some(path),
+            explicit: true,
+        };
+    }
+    let absolute = |value: Option<OsString>| value.map(PathBuf::from).filter(|p| p.is_absolute());
+    let dir = absolute(xdg_config_home).or_else(|| absolute(home).map(|home| home.join(".config")));
+    ConfigPath {
+        path: dir.map(|dir| dir.join("ferrodo").join("config.toml")),
+        explicit: false,
+    }
+}
+
+/// The settings from the file at `path`: the defaults when there is no file
+/// at the default location.
+///
+/// # Errors
+///
+/// [`Error::ConfigNotFound`] when a file the user named is missing,
+/// [`Error::Io`] when it can't be read or isn't UTF-8, and [`Error::Config`]
+/// with every problem in it.
+pub fn load(path: &ConfigPath) -> Result<Config> {
+    let Some(file) = &path.path else {
+        return Ok(Config::default());
+    };
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !path.explicit => {
+            return Ok(Config::default());
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::ConfigNotFound { path: file.clone() });
+        }
+        Err(source) => {
+            return Err(Error::Io {
+                context: format!("cannot read the config file {}", file.display()),
+                source,
+            });
+        }
+    };
+    Config::parse(&text).map_err(|problems| Error::Config {
+        path: file.clone(),
+        problems,
+        every: false,
+    })
 }
 
 impl Config {
@@ -302,6 +373,171 @@ mod tests {
 
     fn parsed(text: &str) -> Config {
         Config::parse(text).unwrap()
+    }
+
+    fn path_of(
+        flag: Option<&str>,
+        env: Option<&str>,
+        xdg: Option<&str>,
+        home: Option<&str>,
+    ) -> ConfigPath {
+        config_path(
+            flag.map(PathBuf::from),
+            env.map(OsString::from),
+            xdg.map(OsString::from),
+            home.map(OsString::from),
+        )
+    }
+
+    #[test]
+    fn config_path_order() {
+        let found = |path: &str, explicit| ConfigPath {
+            path: Some(PathBuf::from(path)),
+            explicit,
+        };
+        let all = path_of(
+            Some("/f.toml"),
+            Some("/e.toml"),
+            Some("/xdg"),
+            Some("/home/me"),
+        );
+        assert_eq!(all, found("/f.toml", true));
+        assert_eq!(
+            path_of(None, Some("/e.toml"), Some("/xdg"), Some("/home/me")),
+            found("/e.toml", true)
+        );
+        // An empty variable counts as unset.
+        assert_eq!(
+            path_of(None, Some(""), Some("/xdg"), Some("/home/me")),
+            found("/xdg/ferrodo/config.toml", false)
+        );
+        // A relative or empty XDG_CONFIG_HOME falls back to ~/.config.
+        for xdg in [None, Some(""), Some("relative")] {
+            assert_eq!(
+                path_of(None, None, xdg, Some("/home/me")),
+                found("/home/me/.config/ferrodo/config.toml", false)
+            );
+        }
+        for home in [None, Some(""), Some("relative")] {
+            assert_eq!(
+                path_of(None, None, None, home),
+                ConfigPath {
+                    path: None,
+                    explicit: false
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn load_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("config.toml");
+        let default = ConfigPath {
+            path: Some(missing.clone()),
+            explicit: false,
+        };
+        assert_eq!(load(&default).unwrap(), Config::default());
+        let none = ConfigPath {
+            path: None,
+            explicit: false,
+        };
+        assert_eq!(load(&none).unwrap(), Config::default());
+        let explicit = ConfigPath {
+            path: Some(missing.clone()),
+            explicit: true,
+        };
+        let err = load(&explicit).unwrap_err();
+        assert!(matches!(err, Error::ConfigNotFound { .. }), "{err:?}");
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(
+            err.report(),
+            format!(
+                "error: config file {} not found\n\
+                 hint: check --config and FERRODO_CONFIG, or create it with 'fdo config init'",
+                missing.display()
+            )
+        );
+    }
+
+    #[test]
+    fn load_reads_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[general]\nundo_depth = 3\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file),
+            explicit: false,
+        };
+        assert_eq!(load(&path).unwrap().undo_depth, 3);
+    }
+
+    #[test]
+    fn load_reports_problems() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "[ui]\nsidebr = 1\nzz = 2\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file.clone()),
+            explicit: false,
+        };
+        let err = load(&path).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        let shown = file.display();
+        assert_eq!(
+            err.report(),
+            format!(
+                "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+                 hint: run 'fdo config check' to see every problem"
+            )
+        );
+        let Error::Config {
+            path: file_path,
+            problems,
+            ..
+        } = err
+        else {
+            panic!("not a config error");
+        };
+        let every = Error::Config {
+            path: file_path,
+            problems,
+            every: true,
+        };
+        assert_eq!(
+            every.report(),
+            format!(
+                "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+                 error: {shown}:3:1: unknown key \"zz\" in [ui]"
+            )
+        );
+        // One problem: the hint says so.
+        std::fs::write(&file, "[ui]\nsidebr = 1\n").unwrap();
+        assert_eq!(
+            load(&path).unwrap_err().hint(),
+            Some("run 'fdo config check' to check it")
+        );
+    }
+
+    #[test]
+    fn unreadable_file_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, b"[ui]\ndate_format = \"\xff\"\n").unwrap();
+        let path = ConfigPath {
+            path: Some(file.clone()),
+            explicit: false,
+        };
+        let err = load(&path).unwrap_err();
+        assert!(matches!(err, Error::Io { .. }), "{err:?}");
+        assert!(
+            err.report().starts_with(&format!(
+                "error: cannot read the config file {}: ",
+                file.display()
+            )),
+            "{}",
+            err.report()
+        );
     }
 
     #[test]

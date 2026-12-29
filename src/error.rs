@@ -9,7 +9,9 @@
 
 use std::fmt::Write as _;
 use std::io;
+use std::path::{Path, PathBuf};
 
+use crate::config::Problem;
 use crate::model::is_forbidden_in_title;
 
 /// Result type used throughout ferrodo; the error defaults to [`Error`].
@@ -83,6 +85,25 @@ pub enum Error {
     /// put the database in.
     #[error("cannot find a data directory for the database")]
     NoDataDir,
+
+    /// The config file has mistakes. The message is the first one as
+    /// `<path>:<line>:<col>: <problem>`, or all of them with `every`.
+    #[error("{}", config_problems(path, problems, *every))]
+    Config {
+        /// The config file.
+        path: PathBuf,
+        /// Every problem, in file order (at least one).
+        problems: Vec<Problem>,
+        /// Show every problem (`fdo config check`) instead of the first.
+        every: bool,
+    },
+
+    /// The config file named by `--config` or `FERRODO_CONFIG` doesn't exist.
+    #[error("config file {} not found", path.display())]
+    ConfigNotFound {
+        /// The missing file.
+        path: PathBuf,
+    },
 
     /// The notes editor could not be found, could not be started, failed,
     /// or saved something that is not text. Nothing was changed.
@@ -201,6 +222,8 @@ impl Error {
             | Self::NotFerrodoDatabase { .. }
             | Self::DatabaseBusy
             | Self::NoDataDir
+            | Self::Config { .. }
+            | Self::ConfigNotFound { .. }
             | Self::Editor { .. }
             | Self::BadRow { .. } => 1,
             Self::InvalidToken { .. }
@@ -227,6 +250,15 @@ impl Error {
             Self::MultipleTokens { .. } => Some("keep only one"),
             Self::DatabaseBusy => Some("another fdo is writing; try again"),
             Self::NoDataDir => Some("use --db or set FERRODO_DB"),
+            Self::Config {
+                every: false,
+                problems,
+                ..
+            } if problems.len() > 1 => Some("run 'fdo config check' to see every problem"),
+            Self::Config { every: false, .. } => Some("run 'fdo config check' to check it"),
+            Self::ConfigNotFound { .. } => {
+                Some("check --config and FERRODO_CONFIG, or create it with 'fdo config init'")
+            }
             Self::BadRow { .. } => Some("the database was changed outside fdo"),
             Self::UnexpectedWord { .. } => Some("use --title to rename"),
             Self::SchemaTooNew { .. } => Some("upgrade fdo"),
@@ -234,6 +266,7 @@ impl Error {
                 Some("it belongs to another program; use a different database path")
             }
             Self::Io { .. }
+            | Self::Config { every: true, .. }
             | Self::Database { .. }
             | Self::EmptyTitle
             | Self::InvalidTitle { .. }
@@ -271,6 +304,18 @@ impl Error {
         }
         text
     }
+}
+
+/// Config problems as `<path>:<line>:<col>: <problem>`: the first one, or
+/// with `every` all of them, each after the first on its own `error:` line.
+fn config_problems(path: &Path, problems: &[Problem], every: bool) -> String {
+    let count = if every { problems.len() } else { 1 };
+    problems
+        .iter()
+        .take(count)
+        .map(|problem| format!("{}:{problem}", path.display()))
+        .collect::<Vec<_>>()
+        .join("\nerror: ")
 }
 
 /// A user-supplied value made safe to print inside a message: control

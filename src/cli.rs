@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 
 use crate::clock;
+use crate::config;
 use crate::error::{Error, Result};
-use crate::service::{Settings, TaskService};
+use crate::service::TaskService;
 use crate::store::Store;
 use args::{Cli, ColorChoice};
 use commands::Output;
@@ -41,6 +42,13 @@ pub fn main() -> Result<()> {
             hint: Some("see 'fdo --help'"),
         });
     };
+    let config_path = config::config_path(
+        cli.config,
+        std::env::var_os(CONFIG_VAR),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    let config = config::load(&config_path)?;
     let path = db_path(cli.db, std::env::var_os(DB_VAR))?;
     let clock = clock::from_env()?;
     if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
@@ -50,7 +58,7 @@ pub fn main() -> Result<()> {
         }
     }
     let store = Store::open(&path)?;
-    let mut service = TaskService::new(store, clock, Settings::default());
+    let mut service = TaskService::new(store, clock, config.settings());
     let output = output_for(cli.quiet, cli.color);
     commands::execute(
         command,
@@ -94,6 +102,10 @@ fn data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<P
 
 /// The variable that sets the database path when `--db` is not given.
 const DB_VAR: &str = "FERRODO_DB";
+
+/// The variable that sets the config file when `--config` is not given.
+/// Read by fdo, not by clap, so an empty value counts as unset.
+const CONFIG_VAR: &str = "FERRODO_CONFIG";
 
 /// The database path: `--db`, else `FERRODO_DB` (an empty value counts as
 /// unset, like `FERRODO_NOW`), else `<data dir>/ferrodo/ferrodo.db`

@@ -33,7 +33,17 @@ impl Home {
             .env("FERRODO_NOW", NOW)
             .env("TZ", "UTC")
             .env("HOME", self.dir.path())
-            .env_remove("XDG_DATA_HOME");
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("FERRODO_CONFIG")
+            .env("XDG_CONFIG_HOME", self.dir.path().join("config"));
         cmd
+    }
+
+    /// Writes `text` as this home's default config file; returns its path.
+    pub fn config(&self, text: &str) -> PathBuf {
+        let path = self.dir.path().join("config/ferrodo/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
     }
 }

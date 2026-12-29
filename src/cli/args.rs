@@ -19,6 +19,14 @@ pub(crate) struct Cli {
     )]
     pub db: Option<PathBuf>,
 
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        help = "The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]"
+    )]
+    pub config: Option<PathBuf>,
+
     /// Don't print success messages (errors and warnings still print)
     #[arg(short, long, global = true)]
     pub quiet: bool,
