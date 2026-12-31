@@ -1,0 +1,1085 @@
+#compdef fdo
+
+autoload -U is-at-least
+
+_fdo() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_fdo_commands" \
+"*::: :->fdo" \
+&& ret=0
+    case $state in
+    (fdo)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+'--parent=[Make it a subtask of this task]:ID:_default' \
+'(--edit-note)--note=[The task'\''s notes]:TEXT:_default' \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--edit-note[Write the notes in your editor (general.editor, \$VISUAL or \$EDITOR)]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::text -- The task in quick-add form; put -- before a word that starts with -:_default' \
+&& ret=0
+;;
+(note)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- The task ID, e.g. 12:_default' \
+&& ret=0
+;;
+(edit)
+_arguments "${_arguments_options[@]}" : \
+'--title=[A new title]:TITLE:_default' \
+'(--edit-note)--note=[New notes (empty clears them)]:TEXT:_default' \
+'(--no-parent)--parent=[Make it a subtask of this task]:ID:_default' \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--edit-note[Write the notes in your editor (general.editor, \$VISUAL or \$EDITOR)]' \
+'--no-parent[Make a subtask a top-level task]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- The task ID, e.g. 12:_default' \
+'*::modifiers -- Changes, e.g. p\:h due\:fri +urgent -old @work (options go first):_default' \
+&& ret=0
+;;
+(done)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--force[Also complete the tasks'\'' open subtasks]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids -- The task IDs, e.g. 12 13:_default' \
+&& ret=0
+;;
+(reopen)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids -- The task IDs, e.g. 12 13:_default' \
+&& ret=0
+;;
+(delete)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--force[Also delete the tasks'\'' subtasks]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids -- The task IDs, e.g. 12 13:_default' \
+&& ret=0
+;;
+(rm)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--force[Also delete the tasks'\'' subtasks]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::ids -- The task IDs, e.g. 12 13:_default' \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+'--view=[Which view to list]:VIEW:(today upcoming inbox all done)' \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON instead of a table]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::filter -- Filter words, e.g. @work +urgent -old p\:h by\:fri is\:done text (options go first):_default' \
+&& ret=0
+;;
+(ls)
+_arguments "${_arguments_options[@]}" : \
+'--view=[Which view to list]:VIEW:(today upcoming inbox all done)' \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON instead of a table]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::filter -- Filter words, e.g. @work +urgent -old p\:h by\:fri is\:done text (options go first):_default' \
+&& ret=0
+;;
+(today)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON instead of a table]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::filter -- Filter words, e.g. @work +urgent -old p\:h by\:fri is\:done text (options go first):_default' \
+&& ret=0
+;;
+(upcoming)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON instead of a table]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::filter -- Filter words, e.g. @work +urgent -old p\:h by\:fri is\:done text (options go first):_default' \
+&& ret=0
+;;
+(inbox)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON instead of a table]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::filter -- Filter words, e.g. @work +urgent -old p\:h by\:fri is\:done text (options go first):_default' \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id -- The task ID, e.g. 12:_default' \
+&& ret=0
+;;
+(projects)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(tags)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--json[Print JSON]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(project)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_fdo__subcmd__project_commands" \
+"*::: :->project" \
+&& ret=0
+
+    case $state in
+    (project)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-project-command-$line[1]:"
+        case $line[1] in
+            (rename)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':old -- The current name:_default' \
+':new -- The new name:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__project__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-project-help-command-$line[1]:"
+        case $line[1] in
+            (rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(tag)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_fdo__subcmd__tag_commands" \
+"*::: :->tag" \
+&& ret=0
+
+    case $state in
+    (tag)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-tag-command-$line[1]:"
+        case $line[1] in
+            (rename)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':old -- The current name:_default' \
+':new -- The new name:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__tag__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-tag-help-command-$line[1]:"
+        case $line[1] in
+            (rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(undo)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+'-o+[Write to this file instead of stdout (replacing it)]:FILE:_files' \
+'--output=[Write to this file instead of stdout (replacing it)]:FILE:_files' \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--include-deleted[Include deleted tasks and projects]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(import)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--replace[Make the list exactly the file\: everything else is deleted]' \
+'--yes[Confirm --replace]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':file -- The export file; - reads stdin:_default' \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell:(bash zsh fish elvish)' \
+&& ret=0
+;;
+(man)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_fdo__subcmd__config_commands" \
+"*::: :->config" \
+&& ret=0
+
+    case $state in
+    (config)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-config-command-$line[1]:"
+        case $line[1] in
+            (path)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(init)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'--force[Replace the file if it exists]' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+'--db=[The database file \[env\: FERRODO_DB\] \[default\: ~/.local/share/ferrodo/ferrodo.db\]]:PATH:_files' \
+'--config=[The config file \[env\: FERRODO_CONFIG\] \[default\: \$XDG_CONFIG_HOME/ferrodo/config.toml\]]:PATH:_files' \
+'--color=[Color the output\: auto (when printing to a terminal and NO_COLOR is unset), always, never]:WHEN:(auto always never)' \
+'-q[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'--quiet[Don'\''t print success messages or notes (errors and warnings still print)]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__config__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-config-help-command-$line[1]:"
+        case $line[1] in
+            (path)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(init)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-help-command-$line[1]:"
+        case $line[1] in
+            (add)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(note)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(edit)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(done)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(reopen)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(delete)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(today)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(upcoming)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(inbox)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(show)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(projects)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(tags)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(project)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__help__subcmd__project_commands" \
+"*::: :->project" \
+&& ret=0
+
+    case $state in
+    (project)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-help-project-command-$line[1]:"
+        case $line[1] in
+            (rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(tag)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__help__subcmd__tag_commands" \
+"*::: :->tag" \
+&& ret=0
+
+    case $state in
+    (tag)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-help-tag-command-$line[1]:"
+        case $line[1] in
+            (rename)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(undo)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(export)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(import)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(man)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(config)
+_arguments "${_arguments_options[@]}" : \
+":: :_fdo__subcmd__help__subcmd__config_commands" \
+"*::: :->config" \
+&& ret=0
+
+    case $state in
+    (config)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:fdo-help-config-command-$line[1]:"
+        case $line[1] in
+            (path)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(init)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(check)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_fdo_commands] )) ||
+_fdo_commands() {
+    local commands; commands=(
+'add:Add a task, e.g. fdo add Fix login bug @work +backend p\:h due\:fri' \
+'note:Write a task'\''s notes in your editor (edit --edit-note)' \
+'edit:Change a task, e.g. fdo edit 12 p\:h due\:fri +urgent -old @work' \
+'done:Mark tasks as done' \
+'reopen:Mark done tasks as open again' \
+'delete:Delete tasks' \
+'rm:Delete tasks' \
+'list:List tasks' \
+'ls:List tasks' \
+'today:List open tasks due today or earlier (list --view today)' \
+'upcoming:List open tasks due after today, by date (list --view upcoming)' \
+'inbox:List open top-level tasks with no project (list --view inbox)' \
+'show:Show one task in full\: fields, subtasks and notes' \
+'projects:List projects with open tasks, and how many' \
+'tags:List tags with open tasks, and how many' \
+'project:Rename projects' \
+'tag:Rename tags' \
+'undo:Undo the last change' \
+'export:Write every task and project as JSON, e.g. for a backup' \
+'import:Read an export file into the list (newer edits win), or replace the list with it (--replace --yes)' \
+'completions:Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo' \
+'man:Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1' \
+'config:Show, create or check the config file' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__add_commands] )) ||
+_fdo__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo add commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__completions_commands] )) ||
+_fdo__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo completions commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config_commands] )) ||
+_fdo__subcmd__config_commands() {
+    local commands; commands=(
+'path:Show where the config file and the database are' \
+'init:Write a commented config file with the defaults' \
+'check:Check the config file and list every problem' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo config commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__check_commands] )) ||
+_fdo__subcmd__config__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config check commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__help_commands] )) ||
+_fdo__subcmd__config__subcmd__help_commands() {
+    local commands; commands=(
+'path:Show where the config file and the database are' \
+'init:Write a commented config file with the defaults' \
+'check:Check the config file and list every problem' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo config help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__help__subcmd__check_commands] )) ||
+_fdo__subcmd__config__subcmd__help__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config help check commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__help__subcmd__help_commands] )) ||
+_fdo__subcmd__config__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config help help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__help__subcmd__init_commands] )) ||
+_fdo__subcmd__config__subcmd__help__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config help init commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__help__subcmd__path_commands] )) ||
+_fdo__subcmd__config__subcmd__help__subcmd__path_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config help path commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__init_commands] )) ||
+_fdo__subcmd__config__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config init commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__config__subcmd__path_commands] )) ||
+_fdo__subcmd__config__subcmd__path_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo config path commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__delete_commands] )) ||
+_fdo__subcmd__delete_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo delete commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__done_commands] )) ||
+_fdo__subcmd__done_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo done commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__edit_commands] )) ||
+_fdo__subcmd__edit_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo edit commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__export_commands] )) ||
+_fdo__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo export commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help_commands] )) ||
+_fdo__subcmd__help_commands() {
+    local commands; commands=(
+'add:Add a task, e.g. fdo add Fix login bug @work +backend p\:h due\:fri' \
+'note:Write a task'\''s notes in your editor (edit --edit-note)' \
+'edit:Change a task, e.g. fdo edit 12 p\:h due\:fri +urgent -old @work' \
+'done:Mark tasks as done' \
+'reopen:Mark done tasks as open again' \
+'delete:Delete tasks' \
+'list:List tasks' \
+'today:List open tasks due today or earlier (list --view today)' \
+'upcoming:List open tasks due after today, by date (list --view upcoming)' \
+'inbox:List open top-level tasks with no project (list --view inbox)' \
+'show:Show one task in full\: fields, subtasks and notes' \
+'projects:List projects with open tasks, and how many' \
+'tags:List tags with open tasks, and how many' \
+'project:Rename projects' \
+'tag:Rename tags' \
+'undo:Undo the last change' \
+'export:Write every task and project as JSON, e.g. for a backup' \
+'import:Read an export file into the list (newer edits win), or replace the list with it (--replace --yes)' \
+'completions:Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo' \
+'man:Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1' \
+'config:Show, create or check the config file' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__add_commands] )) ||
+_fdo__subcmd__help__subcmd__add_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help add commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__completions_commands] )) ||
+_fdo__subcmd__help__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help completions commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__config_commands] )) ||
+_fdo__subcmd__help__subcmd__config_commands() {
+    local commands; commands=(
+'path:Show where the config file and the database are' \
+'init:Write a commented config file with the defaults' \
+'check:Check the config file and list every problem' \
+    )
+    _describe -t commands 'fdo help config commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__config__subcmd__check_commands] )) ||
+_fdo__subcmd__help__subcmd__config__subcmd__check_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help config check commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__config__subcmd__init_commands] )) ||
+_fdo__subcmd__help__subcmd__config__subcmd__init_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help config init commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__config__subcmd__path_commands] )) ||
+_fdo__subcmd__help__subcmd__config__subcmd__path_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help config path commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__delete_commands] )) ||
+_fdo__subcmd__help__subcmd__delete_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help delete commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__done_commands] )) ||
+_fdo__subcmd__help__subcmd__done_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help done commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__edit_commands] )) ||
+_fdo__subcmd__help__subcmd__edit_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help edit commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__export_commands] )) ||
+_fdo__subcmd__help__subcmd__export_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help export commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__help_commands] )) ||
+_fdo__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__import_commands] )) ||
+_fdo__subcmd__help__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help import commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__inbox_commands] )) ||
+_fdo__subcmd__help__subcmd__inbox_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help inbox commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__list_commands] )) ||
+_fdo__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help list commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__man_commands] )) ||
+_fdo__subcmd__help__subcmd__man_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help man commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__note_commands] )) ||
+_fdo__subcmd__help__subcmd__note_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help note commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__project_commands] )) ||
+_fdo__subcmd__help__subcmd__project_commands() {
+    local commands; commands=(
+'rename:Rename it; if NEW already exists, the two are merged (undoable)' \
+    )
+    _describe -t commands 'fdo help project commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__project__subcmd__rename_commands] )) ||
+_fdo__subcmd__help__subcmd__project__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help project rename commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__projects_commands] )) ||
+_fdo__subcmd__help__subcmd__projects_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help projects commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__reopen_commands] )) ||
+_fdo__subcmd__help__subcmd__reopen_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help reopen commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__show_commands] )) ||
+_fdo__subcmd__help__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help show commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__tag_commands] )) ||
+_fdo__subcmd__help__subcmd__tag_commands() {
+    local commands; commands=(
+'rename:Rename it; if NEW already exists, the two are merged (undoable)' \
+    )
+    _describe -t commands 'fdo help tag commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__tag__subcmd__rename_commands] )) ||
+_fdo__subcmd__help__subcmd__tag__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help tag rename commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__tags_commands] )) ||
+_fdo__subcmd__help__subcmd__tags_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help tags commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__today_commands] )) ||
+_fdo__subcmd__help__subcmd__today_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help today commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__undo_commands] )) ||
+_fdo__subcmd__help__subcmd__undo_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help undo commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__help__subcmd__upcoming_commands] )) ||
+_fdo__subcmd__help__subcmd__upcoming_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo help upcoming commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__import_commands] )) ||
+_fdo__subcmd__import_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo import commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__inbox_commands] )) ||
+_fdo__subcmd__inbox_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo inbox commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__list_commands] )) ||
+_fdo__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo list commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__man_commands] )) ||
+_fdo__subcmd__man_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo man commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__note_commands] )) ||
+_fdo__subcmd__note_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo note commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__project_commands] )) ||
+_fdo__subcmd__project_commands() {
+    local commands; commands=(
+'rename:Rename it; if NEW already exists, the two are merged (undoable)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo project commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__project__subcmd__help_commands] )) ||
+_fdo__subcmd__project__subcmd__help_commands() {
+    local commands; commands=(
+'rename:Rename it; if NEW already exists, the two are merged (undoable)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo project help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__project__subcmd__help__subcmd__help_commands] )) ||
+_fdo__subcmd__project__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo project help help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__project__subcmd__help__subcmd__rename_commands] )) ||
+_fdo__subcmd__project__subcmd__help__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo project help rename commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__project__subcmd__rename_commands] )) ||
+_fdo__subcmd__project__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo project rename commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__projects_commands] )) ||
+_fdo__subcmd__projects_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo projects commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__reopen_commands] )) ||
+_fdo__subcmd__reopen_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo reopen commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__show_commands] )) ||
+_fdo__subcmd__show_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo show commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__tag_commands] )) ||
+_fdo__subcmd__tag_commands() {
+    local commands; commands=(
+'rename:Rename it; if NEW already exists, the two are merged (undoable)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo tag commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__tag__subcmd__help_commands] )) ||
+_fdo__subcmd__tag__subcmd__help_commands() {
+    local commands; commands=(
+'rename:Rename it; if NEW already exists, the two are merged (undoable)' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'fdo tag help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__tag__subcmd__help__subcmd__help_commands] )) ||
+_fdo__subcmd__tag__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo tag help help commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__tag__subcmd__help__subcmd__rename_commands] )) ||
+_fdo__subcmd__tag__subcmd__help__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo tag help rename commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__tag__subcmd__rename_commands] )) ||
+_fdo__subcmd__tag__subcmd__rename_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo tag rename commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__tags_commands] )) ||
+_fdo__subcmd__tags_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo tags commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__today_commands] )) ||
+_fdo__subcmd__today_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo today commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__undo_commands] )) ||
+_fdo__subcmd__undo_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo undo commands' commands "$@"
+}
+(( $+functions[_fdo__subcmd__upcoming_commands] )) ||
+_fdo__subcmd__upcoming_commands() {
+    local commands; commands=()
+    _describe -t commands 'fdo upcoming commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_fdo" ]; then
+    _fdo "$@"
+else
+    compdef _fdo fdo
+fi
