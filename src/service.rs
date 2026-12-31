@@ -20,7 +20,6 @@ mod complete;
 mod delete;
 mod edit;
 mod export;
-#[expect(dead_code, reason = "the import itself comes in the next commit")]
 mod import;
 mod rename;
 mod views;
@@ -28,6 +27,7 @@ mod views;
 pub use complete::{CompleteReport, NextInstance, ReopenReport};
 pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
+pub use import::{ImportMode, ImportReport};
 pub use rename::{RenameOutcome, RenameReport};
 pub use views::{TaskDetail, View, ViewRow};
 

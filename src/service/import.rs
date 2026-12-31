@@ -6,14 +6,17 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use jiff::Timestamp;
 use jiff::civil::Date;
 
+use super::{TaskService, ensure_tag};
 use crate::clock::truncate_to_millis;
+use crate::error::{Error, Result};
 use crate::exchange::{
     ExportFile, PriorityName, ProjectRecord, RecurrenceJson, StatusName, TaskRecord,
 };
 use crate::model::{
-    Priority, Project, ProjectId, ProjectName, RecurRule, Recurrence, Schedule, Status, TagName,
-    TaskId, Title,
+    Priority, Project, ProjectId, ProjectName, ProjectRef, RecurRule, Recurrence, Schedule,
+    ShortId, Status, TagName, Task, TaskId, Title,
 };
+use crate::store::Writer;
 
 /// A task from the file, checked; it has no short ID or project name yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,6 +433,342 @@ impl FileChecker {
     }
 }
 
+// ---- deciding and writing ------------------------------------------------
+
+/// How an import treats the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportMode {
+    /// Rows are matched by ID; the newer edit wins; new rows are added.
+    Merge,
+    /// The list becomes the file: the file wins, the rest is deleted.
+    Replace,
+}
+
+/// What an import did, counted in tasks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ImportReport {
+    pub added: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    /// Tasks soft-deleted because they weren't in the file (replace only).
+    pub deleted: usize,
+}
+
+impl TaskService {
+    /// Imports `file` (named `name` in messages and in the undo list) into
+    /// the list, as one operation: either everything is written, or nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Import`] with every problem in the file, or every rule the
+    /// merged list would break; database errors.
+    pub fn import(
+        &mut self,
+        file: &ExportFile,
+        mode: ImportMode,
+        name: &str,
+    ) -> Result<ImportReport> {
+        let rejected = |problems| Error::Import {
+            file: name.to_string(),
+            problems,
+            hint: "nothing was imported",
+        };
+        let checked = check_file(file).map_err(rejected)?;
+        let moment = self.clock.moment();
+        let op = self.operation(&format!("import {name}"), moment);
+        self.store.write(&op, |w| {
+            let (projects, tasks) = {
+                let r = w.reader();
+                (r.all_projects()?, r.all_tasks()?)
+            };
+            let plan = decide(&checked, &projects, &tasks, mode).map_err(rejected)?;
+            apply(w, plan, moment.now)
+        })
+    }
+}
+
+/// Whether a row is new or replaces a local one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Insert,
+    Update,
+}
+
+/// A task to write: local short ID for an update, `None` for an insert.
+struct PlannedTask {
+    task: FileTask,
+    short_id: Option<ShortId>,
+}
+
+/// Everything an import will write, decided before writing anything.
+struct Plan {
+    projects: Vec<(Project, Change)>,
+    tasks: Vec<PlannedTask>,
+    /// Every project's name after the import, by ID (for the tasks' refs).
+    names: HashMap<ProjectId, ProjectName>,
+    report: ImportReport,
+}
+
+/// Decides each row of the file against the local rows (deleted ones
+/// included), then checks the merged list still keeps the subtask rules
+/// and unique live project names.
+fn decide(
+    checked: &Checked,
+    local_projects: &[Project],
+    local_tasks: &[Task],
+    mode: ImportMode,
+) -> std::result::Result<Plan, Vec<String>> {
+    let wins = |file: Timestamp, local: Timestamp| mode == ImportMode::Replace || file > local;
+
+    // Projects: by ID, else a live one by name ignoring case.
+    let mut projects: Vec<Project> = local_projects.to_vec();
+    let mut project_ids: HashMap<ProjectId, ProjectId> = HashMap::new();
+    let mut planned_projects = Vec::new();
+    for (incoming, _) in &checked.projects {
+        let local = projects
+            .iter()
+            .position(|p| p.id == incoming.id)
+            .or_else(|| {
+                projects.iter().position(|p| {
+                    !incoming.is_deleted()
+                        && !p.is_deleted()
+                        && p.name.as_str().eq_ignore_ascii_case(incoming.name.as_str())
+                })
+            });
+        if let Some(k) = local {
+            project_ids.insert(incoming.id, projects[k].id);
+            if wins(incoming.updated_at, projects[k].updated_at) {
+                let project = &mut projects[k];
+                project.name = incoming.name.clone();
+                project.updated_at = incoming.updated_at;
+                project.deleted_at = incoming.deleted_at;
+                planned_projects.push((project.clone(), Change::Update));
+            }
+        } else {
+            project_ids.insert(incoming.id, incoming.id);
+            projects.push(incoming.clone());
+            planned_projects.push((incoming.clone(), Change::Insert));
+        }
+    }
+
+    // Tasks: by ID.
+    let local_by_id: HashMap<TaskId, &Task> = local_tasks.iter().map(|t| (t.id, t)).collect();
+    let mut report = ImportReport::default();
+    let mut planned_tasks = Vec::new();
+    for incoming in &checked.tasks {
+        let mut task = incoming.clone();
+        task.project = task.project.and_then(|id| project_ids.get(&id).copied());
+        match local_by_id.get(&task.id) {
+            Some(local) if !wins(task.updated_at, local.updated_at) => report.unchanged += 1,
+            Some(local) => {
+                report.updated += 1;
+                planned_tasks.push(PlannedTask {
+                    task,
+                    short_id: Some(local.short_id),
+                });
+            }
+            None => {
+                report.added += 1;
+                planned_tasks.push(PlannedTask {
+                    task,
+                    short_id: None,
+                });
+            }
+        }
+    }
+
+    let changed: HashSet<ProjectId> = planned_projects.iter().map(|(p, _)| p.id).collect();
+    let problems = merged_problems(&projects, &changed, local_tasks, &planned_tasks);
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let names = projects.into_iter().map(|p| (p.id, p.name)).collect();
+    Ok(Plan {
+        projects: planned_projects,
+        tasks: planned_tasks,
+        names,
+        report,
+    })
+}
+
+/// One task of the merged list, as the rules see it.
+struct Node {
+    parent: Option<TaskId>,
+    project: Option<ProjectId>,
+    done: bool,
+    deleted: bool,
+    /// `task 12 "Fix login"`, or `tasks[3] "Fix login"` for a new one.
+    who: String,
+}
+
+/// The rules the merged list would break, each as `<who> <what>`. A name
+/// clash names the spelling of the project the import `changed`.
+fn merged_problems(
+    projects: &[Project],
+    changed: &HashSet<ProjectId>,
+    local: &[Task],
+    planned: &[PlannedTask],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut names: HashMap<String, usize> = HashMap::new();
+    let mut live: Vec<&Project> = projects.iter().filter(|p| !p.is_deleted()).collect();
+    live.sort_by_key(|p| changed.contains(&p.id));
+    for project in live {
+        let count = names
+            .entry(project.name.as_str().to_lowercase())
+            .or_default();
+        *count += 1;
+        if *count == 2 {
+            problems.push(format!(
+                "two live projects would be named {:?}",
+                project.name.as_str()
+            ));
+        }
+    }
+    let deleted_projects: HashMap<ProjectId, &ProjectName> = projects
+        .iter()
+        .filter(|p| p.is_deleted())
+        .map(|p| (p.id, &p.name))
+        .collect();
+
+    // The merged tasks, in a stable order: local ones, then new ones.
+    let mut order: Vec<TaskId> = local.iter().map(|t| t.id).collect();
+    let mut nodes: HashMap<TaskId, Node> = local
+        .iter()
+        .map(|t| {
+            let node = Node {
+                parent: t.parent,
+                project: t.project.as_ref().map(|p| p.id),
+                done: t.status.is_done(),
+                deleted: t.is_deleted(),
+                who: format!("task {} {:?}", t.short_id.get(), t.title.as_str()),
+            };
+            (t.id, node)
+        })
+        .collect();
+    for planned in planned {
+        let task = &planned.task;
+        let who = if let Some(short_id) = planned.short_id {
+            format!("task {} {:?}", short_id.get(), task.title.as_str())
+        } else {
+            order.push(task.id);
+            format!("{} {:?}", task.path, task.title.as_str())
+        };
+        let node = Node {
+            parent: task.parent,
+            project: task.project,
+            done: task.status.is_done(),
+            deleted: task.deleted_at.is_some(),
+            who,
+        };
+        nodes.insert(task.id, node);
+    }
+
+    let live = |id: &TaskId| nodes.get(id).filter(|n| !n.deleted);
+    let has_live_children: BTreeSet<TaskId> = order
+        .iter()
+        .filter_map(|id| live(id).and_then(|n| n.parent))
+        .collect();
+    for id in &order {
+        let Some(node) = live(id) else {
+            continue;
+        };
+        if let Some(name) = node.project.and_then(|p| deleted_projects.get(&p)) {
+            problems.push(format!(
+                "{} would be in the deleted project {:?}",
+                node.who,
+                name.as_str()
+            ));
+        }
+        if let Some(parent_id) = node.parent {
+            match nodes.get(&parent_id) {
+                Some(parent) if parent.deleted => {
+                    problems.push(format!("{} would be a subtask of a deleted task", node.who));
+                }
+                Some(parent) => {
+                    if has_live_children.contains(id) {
+                        problems.push(format!(
+                            "{} would be a subtask with subtasks of its own",
+                            node.who
+                        ));
+                    } else if parent.parent.is_none() && parent.project != node.project {
+                        problems.push(format!("{} would not be in its parent's project", node.who));
+                    }
+                    if parent.done && !node.done {
+                        problems.push(format!(
+                            "{} is done but has an open subtask: {}",
+                            parent.who, node.who
+                        ));
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    problems
+}
+
+/// Writes the plan: projects, then new tasks (top-level ones first, so a
+/// subtask's parent exists), then updated tasks. New tasks get short IDs in
+/// file order. Tags are created by name as needed.
+fn apply(w: &mut Writer<'_>, plan: Plan, now: Timestamp) -> Result<ImportReport> {
+    for (project, change) in &plan.projects {
+        match change {
+            Change::Insert => w.insert_project(project)?,
+            Change::Update => w.update_project(project)?,
+        }
+    }
+    let mut inserts = Vec::new();
+    let mut updates = Vec::new();
+    for planned in plan.tasks {
+        let short_id = match planned.short_id {
+            Some(short_id) => short_id,
+            None => w.next_short_id()?,
+        };
+        let task = model_task(planned.task, short_id, &plan.names);
+        for tag in &task.tags {
+            ensure_tag(w, tag, now)?;
+        }
+        if planned.short_id.is_some() {
+            updates.push(task);
+        } else {
+            inserts.push(task);
+        }
+    }
+    inserts.sort_by_key(|task| task.parent.is_some());
+    for task in &inserts {
+        w.insert_task(task)?;
+    }
+    for task in &updates {
+        w.update_task(task)?;
+    }
+    Ok(plan.report)
+}
+
+/// The model task for a checked file task.
+fn model_task(task: FileTask, short_id: ShortId, names: &HashMap<ProjectId, ProjectName>) -> Task {
+    Task {
+        id: task.id,
+        short_id,
+        title: task.title,
+        notes: task.notes,
+        status: task.status,
+        priority: task.priority,
+        schedule: task.schedule,
+        project: task.project.and_then(|id| {
+            names.get(&id).map(|name| ProjectRef {
+                id,
+                name: name.clone(),
+            })
+        }),
+        tags: task.tags,
+        parent: task.parent,
+        created_at: task.created_at,
+        updated_at: task.updated_at,
+        deleted_at: task.deleted_at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,6 +1087,219 @@ mod tests {
             }),
             Vec::<String>::new()
         );
+    }
+
+    // ---- merging --------------------------------------------------------
+
+    use crate::model::ShortId;
+    use crate::service::test_support::{add, add_under, by_short_id, project_named, service};
+    use crate::service::{AddOptions, ImportMode, ImportReport, TaskService};
+
+    const LATER: &str = "2026-10-09T11:00:00.000Z";
+    const EARLIER: &str = "2026-10-09T09:00:00.000Z";
+
+    fn import(s: &mut TaskService, file: &ExportFile) -> crate::Result<ImportReport> {
+        s.import(file, ImportMode::Merge, "backup.json")
+    }
+
+    fn report(added: usize, updated: usize, unchanged: usize) -> ImportReport {
+        ImportReport {
+            added,
+            updated,
+            unchanged,
+            deleted: 0,
+        }
+    }
+
+    /// A list with a project, tags, notes, a subtask, a repeating task and
+    /// a done task (5 tasks).
+    fn source() -> (tempfile::TempDir, TaskService) {
+        let (tmp, mut s) = service();
+        let options = AddOptions {
+            notes: Some("line one\nline two".to_string()),
+            ..AddOptions::default()
+        };
+        s.add("Parent @Work +backend +api p:h due:2026-10-20", options)
+            .unwrap();
+        add_under(&mut s, "child due:2026-10-19", 1).unwrap();
+        add(&mut s, "repeat every:2w due:2026-10-12");
+        add(&mut s, "finished p:l");
+        s.complete(&[ShortId::new(4).unwrap()], false).unwrap();
+        add(&mut s, "plain");
+        (tmp, s)
+    }
+
+    fn task_titles(s: &mut TaskService) -> Vec<String> {
+        let mut titles: Vec<String> = s
+            .export(true)
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|t| t.title.clone())
+            .collect();
+        titles.sort_unstable();
+        titles
+    }
+
+    #[test]
+    fn import_into_an_empty_list() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        assert_eq!(import(&mut b, &file).unwrap(), report(5, 0, 0));
+        assert_eq!(b.export(false).unwrap().tasks, file.tasks);
+        assert_eq!(b.export(false).unwrap().projects, file.projects);
+        // New short IDs, in file order.
+        for (n, record) in file.tasks.iter().enumerate() {
+            let task = by_short_id(&mut b, n as u64 + 1).unwrap();
+            assert_eq!(task.id.to_string(), record.id);
+        }
+    }
+
+    #[test]
+    fn round_trip_is_exact() {
+        for include_deleted in [false, true] {
+            let (_a, mut a) = source();
+            a.delete(&[ShortId::new(5).unwrap()], false).unwrap();
+            let file = a.export(include_deleted).unwrap();
+            let (_b, mut b) = service();
+            import(&mut b, &file).unwrap();
+            assert_eq!(
+                b.export(include_deleted).unwrap(),
+                file,
+                "{include_deleted}"
+            );
+        }
+    }
+
+    #[test]
+    fn newer_rows_win() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        import(&mut b, &file).unwrap();
+        let mut edited = file.clone();
+        edited.tasks[4].title = "renamed".to_string();
+        edited.tasks[4].updated_at = LATER.to_string();
+        edited.tasks[3].title = "stale".to_string();
+        edited.tasks[3].updated_at = EARLIER.to_string();
+        // Same time: the local row stays.
+        edited.tasks[2].title = "tie".to_string();
+        assert_eq!(import(&mut b, &edited).unwrap(), report(0, 1, 4));
+        let titles = task_titles(&mut b);
+        assert!(titles.contains(&"renamed".to_string()), "{titles:?}");
+        assert!(!titles.contains(&"stale".to_string()), "{titles:?}");
+        assert!(!titles.contains(&"tie".to_string()), "{titles:?}");
+        // The updated task kept its short ID.
+        assert_eq!(by_short_id(&mut b, 5).unwrap().title.as_str(), "renamed");
+    }
+
+    #[test]
+    fn newer_tombstone_deletes() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        import(&mut b, &file).unwrap();
+        let mut edited = file.clone();
+        edited.tasks[4].deleted_at = Some(LATER.to_string());
+        edited.tasks[4].updated_at = LATER.to_string();
+        assert_eq!(import(&mut b, &edited).unwrap(), report(0, 1, 4));
+        assert!(by_short_id(&mut b, 5).is_none());
+    }
+
+    #[test]
+    fn project_matched_by_name() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        add(&mut b, "mine @work");
+        let work = project_named(&mut b, "work").unwrap();
+        assert_ne!(work.id.to_string(), file.projects[0].id);
+        assert_eq!(import(&mut b, &file).unwrap(), report(5, 0, 0));
+        let exported = b.export(false).unwrap();
+        assert_eq!(exported.projects.len(), 1, "{:?}", exported.projects);
+        assert_eq!(exported.projects[0].id, work.id.to_string());
+        let parent = exported.tasks.iter().find(|t| t.title == "Parent").unwrap();
+        assert_eq!(parent.project_id, Some(work.id.to_string()));
+    }
+
+    #[test]
+    fn importing_twice_changes_nothing() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        import(&mut b, &file).unwrap();
+        let before = b.export(true).unwrap();
+        assert_eq!(import(&mut b, &file).unwrap(), report(0, 0, 5));
+        assert_eq!(b.export(true).unwrap(), before);
+    }
+
+    #[test]
+    fn result_check_stops_everything() {
+        let (_b, mut b) = service();
+        add(&mut b, "A");
+        add_under(&mut b, "C", 1).unwrap();
+        add(&mut b, "B");
+        let mut file = b.export(false).unwrap();
+        // The file makes A a subtask of B; here A has a subtask.
+        let b_id = file
+            .tasks
+            .iter()
+            .find(|t| t.title == "B")
+            .unwrap()
+            .id
+            .clone();
+        file.tasks.retain(|t| t.title != "C");
+        let a_record = file.tasks.iter_mut().find(|t| t.title == "A").unwrap();
+        a_record.parent_id = Some(b_id);
+        a_record.updated_at = LATER.to_string();
+        let err = import(&mut b, &file).unwrap_err();
+        assert_eq!(
+            err.report(),
+            "error: backup.json: task 1 \"A\" would be a subtask with subtasks of its own\n\
+             hint: nothing was imported"
+        );
+        assert!(by_short_id(&mut b, 1).unwrap().parent.is_none());
+        assert_eq!(b.undo().unwrap().as_deref(), Some("add 3"));
+    }
+
+    #[test]
+    fn project_name_collision() {
+        let (_b, mut b) = service();
+        add(&mut b, "x @work");
+        add(&mut b, "y @home");
+        let mut file = b.export(false).unwrap();
+        // Only "home" is in the file, renamed to the other project's name.
+        file.projects.retain(|p| p.name == "home");
+        file.tasks.retain(|t| t.title == "y");
+        let home = file.projects.iter_mut().find(|p| p.name == "home").unwrap();
+        home.name = "Work".to_string();
+        home.updated_at = LATER.to_string();
+        let err = import(&mut b, &file).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "backup.json: two live projects would be named \"Work\""
+        );
+        assert!(project_named(&mut b, "home").is_some());
+    }
+
+    #[test]
+    fn one_undo_reverses_an_import() {
+        let (_a, mut a) = source();
+        let mut file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        add(&mut b, "mine");
+        import(&mut b, &file).unwrap();
+        // An update too: the second import renames "plain".
+        let plain = file.tasks.iter_mut().find(|t| t.title == "plain").unwrap();
+        plain.title = "renamed".to_string();
+        plain.updated_at = LATER.to_string();
+        import(&mut b, &file).unwrap();
+        assert_eq!(b.undo().unwrap().as_deref(), Some("import backup.json"));
+        assert!(task_titles(&mut b).contains(&"plain".to_string()));
+        assert_eq!(b.undo().unwrap().as_deref(), Some("import backup.json"));
+        assert_eq!(task_titles(&mut b), ["mine"]);
+        assert!(project_named(&mut b, "work").is_none());
     }
 
     #[test]
