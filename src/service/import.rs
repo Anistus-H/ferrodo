@@ -1373,10 +1373,18 @@ mod tests {
         let (_b, mut b) = service();
         import(&mut b, &file).unwrap();
         let mut edited = file.clone();
-        edited.tasks[4].deleted_at = Some(LATER.to_string());
-        edited.tasks[4].updated_at = LATER.to_string();
+        // A task with no subtasks: deleting a parent would leave its live
+        // subtask under a deleted task, which the merge refuses.
+        let plain = edited
+            .tasks
+            .iter_mut()
+            .find(|t| t.title == "plain")
+            .unwrap();
+        plain.deleted_at = Some(LATER.to_string());
+        plain.updated_at = LATER.to_string();
         assert_eq!(import(&mut b, &edited).unwrap(), report(0, 1, 4));
-        assert!(by_short_id(&mut b, 5).is_none());
+        let live = b.export(false).unwrap();
+        assert!(live.tasks.iter().all(|t| t.title != "plain"));
     }
 
     #[test]

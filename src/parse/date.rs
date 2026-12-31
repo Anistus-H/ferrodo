@@ -11,7 +11,7 @@ use super::{count, weekday};
 /// |---|---|
 /// | `today`, `tod` | `today` |
 /// | `tomorrow`, `tom` | the day after `today` |
-/// | `mon`…`sun`, `monday`…`sunday` | the next date with that weekday, strictly after `today` |
+/// | `mon`…`sun`, `monday`…`sunday`, `tues`, `weds`, `thur`, `thurs` | the next date with that weekday, strictly after `today` |
 /// | `+Nd`, `+Nw`, `+Nm`, `+Ny` (N = 1–999) | `today` plus the span; months and years clamp to the month end |
 /// | `YYYY-MM-DD` | that date, which must exist |
 ///
@@ -99,6 +99,21 @@ mod tests {
                 ("tomorrow", "2026-10-10"),
                 ("tom", "2026-10-10"),
                 ("TOM", "2026-10-10"),
+            ],
+            today(),
+        );
+    }
+
+    #[test]
+    fn abbreviated_weekdays() {
+        check(
+            &[
+                ("tues", "2026-10-13"),
+                ("TUES", "2026-10-13"),
+                ("weds", "2026-10-14"),
+                ("thur", "2026-10-15"),
+                ("thurs", "2026-10-15"),
+                ("Thurs", "2026-10-15"),
             ],
             today(),
         );
