@@ -30,6 +30,19 @@ pub(crate) const PRIORITY_HINT_EDIT: &str = "try: p:high, p:med, p:low (or p:h, 
 /// Hint for a bad project or tag name.
 pub(crate) const NAME_HINT: &str =
     "use letters, digits, - and _ (up to 50), starting with a letter or digit";
+/// Hint for a project named `none`.
+pub(crate) const PROJECT_NONE_HINT: &str = "\"none\" is reserved (@none means no project)";
+/// Hint for a tag named `none`.
+pub(crate) const TAG_NONE_HINT: &str = "\"none\" is reserved; choose another tag name";
+
+/// The hint for an invalid tag name: [`TAG_NONE_HINT`] for `none`.
+pub(crate) fn tag_hint(name: &str) -> &'static str {
+    if name.eq_ignore_ascii_case("none") {
+        TAG_NONE_HINT
+    } else {
+        NAME_HINT
+    }
+}
 
 /// Which grammar a word is read in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,12 +115,12 @@ pub(crate) fn classify(word: &str, mode: Mode, today: Date) -> Result<Token> {
     if let Some(name) = after_sigil(word, '+') {
         return TagName::new(name)
             .map(Token::Tag)
-            .ok_or_else(|| invalid("tag name", name, NAME_HINT));
+            .ok_or_else(|| invalid("tag name", name, tag_hint(name)));
     }
     if modifiers && let Some(name) = after_sigil(word, '-') {
         return TagName::new(name)
             .map(Token::RemoveTag)
-            .ok_or_else(|| invalid("tag name", name, NAME_HINT));
+            .ok_or_else(|| invalid("tag name", name, tag_hint(name)));
     }
     if let Some((key, value)) = word.split_once(':') {
         let none = is_none(value);
@@ -244,6 +257,14 @@ mod tests {
             ("tag name", "café", NAME_HINT)
         );
         assert_eq!(invalid(q("+none")).0, "tag name");
+        assert_eq!(
+            invalid(q("+None")).3,
+            "\"none\" is reserved; choose another tag name"
+        );
+        assert_eq!(
+            invalid(e("-none")).3,
+            "\"none\" is reserved; choose another tag name"
+        );
     }
 
     #[test]

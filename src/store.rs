@@ -73,10 +73,20 @@ impl Store {
 
         // Refuse other programs' databases and newer schemas before anything
         // writes to the file.
-        if !is_ferrodo_or_empty(&conn).map_err(open_error)? {
-            return Err(Error::NotFerrodoDatabase {
-                path: path.display().to_string(),
-            });
+        let not_ours = || Error::NotFerrodoDatabase {
+            path: path.display().to_string(),
+        };
+        // A file that isn't a database at all (a text file) is reported
+        // like another program's database, not as a raw SQLite error.
+        let ours = is_ferrodo_or_empty(&conn).map_err(|err| {
+            if is_not_a_database(&err) {
+                not_ours()
+            } else {
+                open_error(err)
+            }
+        })?;
+        if !ours {
+            return Err(not_ours());
         }
         let version = user_version(&conn).map_err(open_error)?;
         if version > SCHEMA_VERSION {
@@ -232,6 +242,15 @@ fn create_private_file(path: &Path) -> Result<()> {
     }
 }
 
+/// Whether SQLite refused the file as not a database at all.
+fn is_not_a_database(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::NotADatabase
+    )
+}
+
 /// Whether the database is ferrodo's (it carries [`migrations::APPLICATION_ID`])
 /// or brand new (no ID, no version, no tables). Anything else belongs to
 /// another program.
@@ -294,6 +313,7 @@ fn enable_wal(conn: &Connection) -> rusqlite::Result<String> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use std::fs;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -560,9 +580,11 @@ mod tests {
         let garbage = b"hello, not sqlite\n";
         fs::write(&path, garbage).unwrap();
 
+        // Reported like another program's database, with its hint, not as a
+        // raw SQLite error.
         let err = Store::open(&path).err().unwrap();
-        assert!(matches!(err, Error::Database { .. }), "{err:?}");
-        assert!(err.report().contains("not a database"), "{}", err.report());
+        assert!(matches!(err, Error::NotFerrodoDatabase { .. }), "{err:?}");
+        assert!(err.hint().is_some());
         assert_eq!(fs::read(&path).unwrap(), garbage);
     }
 

@@ -22,17 +22,19 @@ pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
 
 pub(crate) use quick_add::{first_due, title as parse_title};
-pub(crate) use token::{NAME_HINT, RULE_HINT};
+pub(crate) use token::{NAME_HINT, PROJECT_NONE_HINT, RULE_HINT, tag_hint};
 
 use jiff::civil::Weekday;
 
-/// Reads a lowercase weekday name, short (`mon`) or full (`monday`).
+/// Reads a lowercase weekday name: short (`mon`), full (`monday`), or a
+/// common abbreviation (`tues`, `weds`, `thur`, `thurs`). Only the short
+/// form is ever written back.
 pub(crate) fn weekday(name: &str) -> Option<Weekday> {
     let day = match name {
         "mon" | "monday" => Weekday::Monday,
-        "tue" | "tuesday" => Weekday::Tuesday,
-        "wed" | "wednesday" => Weekday::Wednesday,
-        "thu" | "thursday" => Weekday::Thursday,
+        "tue" | "tues" | "tuesday" => Weekday::Tuesday,
+        "wed" | "weds" | "wednesday" => Weekday::Wednesday,
+        "thu" | "thur" | "thurs" | "thursday" => Weekday::Thursday,
         "fri" | "friday" => Weekday::Friday,
         "sat" | "saturday" => Weekday::Saturday,
         "sun" | "sunday" => Weekday::Sunday,

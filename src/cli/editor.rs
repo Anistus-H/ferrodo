@@ -167,7 +167,7 @@ pub(crate) fn resolve(
         .map(|name| (name.to_string(), VARIABLES_HINT.to_string()))
         .ok_or(Error::Editor {
             reason: "no editor found".to_string(),
-            hint: Some("set $VISUAL or $EDITOR".to_string()),
+            hint: Some("set general.editor in the config, or $VISUAL or $EDITOR".to_string()),
         })
 }
 
@@ -351,7 +351,10 @@ mod tests {
         for (visual, editor) in [(None, None), (Some(os("")), Some(os("")))] {
             let err = resolve(None, visual, editor, Some(path)).unwrap_err();
             assert_eq!(err.to_string(), "no editor found");
-            assert_eq!(err.hint(), Some("set $VISUAL or $EDITOR"));
+            assert_eq!(
+                err.hint(),
+                Some("set general.editor in the config, or $VISUAL or $EDITOR")
+            );
             assert_eq!(err.exit_code(), 1);
         }
     }

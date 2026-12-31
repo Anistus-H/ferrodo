@@ -41,6 +41,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # The completion tests check each script with its shell's own syntax
+      # check, and skip the shells that aren't installed (bash always is).
+      - name: Install zsh and fish
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh fish
+
       - name: Test
         run: cargo test --locked
 
@@ -83,8 +88,9 @@ jobs:
         with:
           key: msrv
 
+      # --all-targets: the tests must build on the MSRV too.
       - name: Check
-        run: cargo +1.89 check --locked
+        run: cargo +1.89 check --locked --all-targets
 
   deny:
     name: cargo-deny

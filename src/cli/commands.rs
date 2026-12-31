@@ -42,6 +42,10 @@ pub(crate) struct Output {
 ///
 /// Whatever the service returns, and [`Error::Io`](crate::Error::Io) if
 /// `out` cannot be written (a closed pipe is not an error).
+#[expect(
+    clippy::too_many_lines,
+    reason = "a dispatcher with one arm per command reads best whole"
+)]
 pub(crate) fn execute(
     command: Command,
     service: &mut TaskService,
@@ -52,16 +56,33 @@ pub(crate) fn execute(
 ) -> Result<()> {
     let lines = match command {
         Command::List { filter, view, json } => {
-            return list(service, view, &filter, json, output, out, err);
+            return list(service, ("list", view), &filter, json, output, out, err);
         }
         Command::Today { filter, json } => {
-            return list(service, ViewArg::Today, &filter, json, output, out, err);
+            return list(
+                service,
+                ("today", ViewArg::Today),
+                &filter,
+                json,
+                output,
+                out,
+                err,
+            );
         }
         Command::Upcoming { filter, json } => {
-            return list(service, ViewArg::Upcoming, &filter, json, output, out, err);
+            let which = ("upcoming", ViewArg::Upcoming);
+            return list(service, which, &filter, json, output, out, err);
         }
         Command::Inbox { filter, json } => {
-            return list(service, ViewArg::Inbox, &filter, json, output, out, err);
+            return list(
+                service,
+                ("inbox", ViewArg::Inbox),
+                &filter,
+                json,
+                output,
+                out,
+                err,
+            );
         }
         Command::Add {
             text,
@@ -171,15 +192,21 @@ fn rename(service: &mut TaskService, kind: Renamed, old: &str, new: &str) -> Res
 }
 
 /// `fdo list` and its shortcuts: a table, or JSON with `json`.
+/// `which` is the command typed (`list`, `today`, …) and its view; a
+/// `--help` among the filter words shows that command's help.
 fn list(
     service: &mut TaskService,
-    view: ViewArg,
+    which: (&'static str, ViewArg),
     filter: &[String],
     json: bool,
     output: &Output,
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<()> {
+    let (command, view) = which;
+    if filter.iter().any(|word| word == "--help") {
+        return print(out, &[command_help(command)], "cannot write the output");
+    }
     let (view, layout) = match view {
         ViewArg::Today => (View::Today, Layout::Due),
         ViewArg::Upcoming => (View::Upcoming, Layout::Upcoming),
@@ -187,11 +214,13 @@ fn list(
         ViewArg::All => (View::All, Layout::Due),
         ViewArg::Done => (View::Done, Layout::Done),
     };
-    options_first(
-        filter,
-        "options go before the filter words",
-        "e.g. fdo list --view done @work -old",
-    )?;
+    let example = match command {
+        "today" => "e.g. fdo today --json @work -old",
+        "upcoming" => "e.g. fdo upcoming --json @work -old",
+        "inbox" => "e.g. fdo inbox --json @work -old",
+        _ => "e.g. fdo list --view done @work -old",
+    };
+    options_first(filter, "options go before the filter words", example)?;
     if json {
         // Scripts get the same data whatever the display settings.
         let rows = service.view_every_subtask(&view, &filter.join(" "))?;
@@ -214,6 +243,17 @@ fn list(
 /// project and tag names the way they write them in tasks.
 fn sigil(name: &str, sigil: char) -> &str {
     name.strip_prefix(sigil).unwrap_or(name)
+}
+
+/// The help of `fdo <command>`, exactly as `fdo <command> --help` prints it
+/// (clap renders it), for a `--help` clap passed through among filter words
+/// or changes.
+fn command_help(command: &str) -> String {
+    use clap::CommandFactory;
+    let help = super::args::Cli::command()
+        .try_get_matches_from(["fdo", command, "--help"])
+        .map_or_else(|err| err.render().to_string(), |_| String::new());
+    help.trim_end().to_string()
 }
 
 /// Refuses `words` that look like options (`--title`).
@@ -299,6 +339,9 @@ fn edit(
         edit_note,
         parent,
     } = request;
+    if modifiers.iter().any(|word| word == "--help") {
+        return Ok(command_help("edit"));
+    }
     options_first(
         &modifiers,
         "options go before the changes",
@@ -477,16 +520,21 @@ fn import(
             hint: "add --yes to go ahead",
         });
     }
-    let (name, text) = if file == "-" {
-        let mut text = String::new();
-        let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
-        ("stdin", read.map(|_| text))
+    let (name, bytes) = if file == "-" {
+        let mut bytes = Vec::new();
+        let read = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes);
+        ("stdin", read.map(|_| bytes))
     } else {
-        (file, std::fs::read_to_string(file))
+        (file, std::fs::read(file))
     };
-    let text = text.map_err(|source| Error::Io {
+    let bytes = bytes.map_err(|source| Error::Io {
         context: format!("cannot read {name}"),
         source,
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| Error::Import {
+        file: name.to_string(),
+        problems: vec![".: not UTF-8 text".to_string()],
+        hint: "nothing was imported",
     })?;
     let export = read_export(&text).map_err(|(problem, hint)| Error::Import {
         file: name.to_string(),
@@ -774,6 +822,84 @@ mod tests {
         );
         assert_eq!(out, "");
         assert!(!parses(&["import", "a.json", "--yes"]));
+    }
+
+    #[test]
+    fn help_after_filter_words() {
+        let (_tmp, mut s) = service();
+        for (args, usage) in [
+            (&["list", "@work", "--help"][..], "Usage: fdo list"),
+            (&["today", "x", "--help"], "Usage: fdo today"),
+            (&["inbox", "--json", "x", "--help"], "Usage: fdo inbox"),
+            (&["edit", "1", "p:h", "--help"], "Usage: fdo edit"),
+        ] {
+            let out = ok(&mut s, args);
+            assert!(out.contains(usage), "{args:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn help_after_words_matches_plain_help() {
+        use clap::CommandFactory;
+        for command in ["list", "today", "upcoming", "inbox", "edit"] {
+            let plain = Cli::command()
+                .try_get_matches_from(["fdo", command, "--help"])
+                .unwrap_err()
+                .render()
+                .to_string();
+            assert_eq!(command_help(command), plain.trim_end(), "{command}");
+        }
+    }
+
+    #[test]
+    fn dash_h_after_words_is_a_filter() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "a", "+h"]);
+        ok(&mut s, &["add", "b"]);
+        // After a filter word, -h means "lacks tag h" (first, it's clap's
+        // help flag).
+        let out = ok(&mut s, &["list", "b", "-h"]);
+        assert!(!out.contains("Usage"), "{out}");
+        assert!(out.contains(" b"), "{out}");
+        assert_eq!(ok(&mut s, &["list", "a", "-h"]), "");
+    }
+
+    #[test]
+    fn options_first_hint_names_the_command() {
+        let (_tmp, mut s) = service();
+        for (command, hint) in [
+            ("list", "e.g. fdo list --view done @work -old"),
+            ("today", "e.g. fdo today --json @work -old"),
+            ("upcoming", "e.g. fdo upcoming --json @work -old"),
+            ("inbox", "e.g. fdo inbox --json @work -old"),
+        ] {
+            let (result, _) = run(&mut s, &[command, "@work", "--json"]);
+            let err = result.unwrap_err();
+            assert_eq!(err.hint(), Some(hint), "{command}");
+        }
+    }
+
+    #[test]
+    fn help_texts_mention_the_config_editor() {
+        use clap::CommandFactory;
+        let mut cli = Cli::command();
+        cli.build();
+        for name in ["add", "edit"] {
+            let help = cli
+                .find_subcommand_mut(name)
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            assert!(
+                help.contains("(general.editor, $VISUAL or $EDITOR)"),
+                "{name}: {help}"
+            );
+        }
+        let root = cli.render_long_help().to_string();
+        assert!(
+            root.contains("Don't print success messages or notes"),
+            "{root}"
+        );
     }
 
     #[test]

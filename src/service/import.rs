@@ -130,16 +130,37 @@ impl FileChecker {
     }
 
     fn timestamp(&mut self, row: Row, path: &str, text: &str) -> Result<Timestamp, Bad> {
-        text.parse::<Timestamp>()
+        let at = text
+            .parse::<Timestamp>()
             .map(truncate_to_millis)
             .map_err(|_| {
                 self.report(
-                    row,
-                    format!(
-                        "{path}: {text:?} is not a timestamp (RFC 3339, e.g. 2026-10-06T09:15:02.123Z)"
-                    ),
-                )
-            })
+                row,
+                format!(
+                    "{path}: {text:?} is not a timestamp (RFC 3339, e.g. 2026-10-06T09:15:02.123Z)"
+                ),
+            )
+            })?;
+        self.storable(
+            row,
+            path,
+            text,
+            at.to_zoned_datetime(jiff::tz::TimeZone::UTC).year(),
+        )?;
+        Ok(at)
+    }
+
+    /// The database stores four-digit years only (and reads nothing else
+    /// back), so a year before 0000 is refused here.
+    fn storable(&mut self, row: Row, path: &str, text: &str, year: i16) -> Result<(), Bad> {
+        if (0..=9999).contains(&year) {
+            Ok(())
+        } else {
+            Err(self.report(
+                row,
+                format!("{path}: {text:?} is outside the years 0000 to 9999"),
+            ))
+        }
     }
 
     fn optional_timestamp(
@@ -152,8 +173,11 @@ impl FileChecker {
     }
 
     fn date(&mut self, row: Row, path: &str, text: &str) -> Result<Date, Bad> {
-        text.parse::<Date>()
-            .map_err(|_| self.report(row, format!("{path}: {text:?} is not a date (YYYY-MM-DD)")))
+        let date = text.parse::<Date>().map_err(|_| {
+            self.report(row, format!("{path}: {text:?} is not a date (YYYY-MM-DD)"))
+        })?;
+        self.storable(row, path, text, date.year())?;
+        Ok(date)
     }
 
     /// A row's own ID: valid, and not used by an earlier row of its kind.
@@ -1144,6 +1168,44 @@ mod tests {
     }
 
     #[test]
+    fn unstorable_years_are_refused() {
+        let outside = |path: &str, text: &str| {
+            vec![format!(
+                "{path}: {text:?} is outside the years 0000 to 9999"
+            )]
+        };
+        assert_eq!(
+            after(|f| f.tasks[0].created_at = "-000001-06-01T00:00:00Z".to_string()),
+            outside("tasks[0].created_at", "-000001-06-01T00:00:00Z")
+        );
+        assert_eq!(
+            after(|f| f.tasks[0].due = Some("-000001-06-01".to_string())),
+            outside("tasks[0].due", "-000001-06-01")
+        );
+        assert_eq!(
+            after(|f| f.tasks[2].recurrence.as_mut().unwrap().anchor = "-000001-06-01".to_string()),
+            outside("tasks[2].recurrence.anchor", "-000001-06-01")
+        );
+    }
+
+    #[test]
+    fn year_range_edges() {
+        let mut file = sample();
+        file.tasks[0].created_at = "0000-01-01T00:00:00Z".to_string();
+        // jiff's timestamps end at 9999-12-30T22:00Z (so every time zone
+        // still has a date); later ones are "not a timestamp".
+        file.tasks[1].updated_at = "9999-12-30T21:59:59.999Z".to_string();
+        file.tasks[2].due = Some("9999-12-31".to_string());
+        file.tasks[2].recurrence = None;
+        file.tasks[0].due = Some("0000-01-01".to_string());
+        let (_b, mut b) = service();
+        b.import(&file, ImportMode::Merge, "edges.json").unwrap();
+        // Everything reads back.
+        assert_eq!(b.export(false).unwrap().tasks.len(), 3);
+        assert!(b.view(&crate::service::View::All, "").is_ok());
+    }
+
+    #[test]
     fn timestamps_are_normalized() {
         let mut file = sample();
         file.tasks[0].updated_at = "2026-10-06T11:15:02.1234+02:00".to_string();
@@ -1373,10 +1435,18 @@ mod tests {
         let (_b, mut b) = service();
         import(&mut b, &file).unwrap();
         let mut edited = file.clone();
-        edited.tasks[4].deleted_at = Some(LATER.to_string());
-        edited.tasks[4].updated_at = LATER.to_string();
+        // A task with no subtasks: deleting a parent would leave its live
+        // subtask under a deleted task, which the merge refuses.
+        let plain = edited
+            .tasks
+            .iter_mut()
+            .find(|t| t.title == "plain")
+            .unwrap();
+        plain.deleted_at = Some(LATER.to_string());
+        plain.updated_at = LATER.to_string();
         assert_eq!(import(&mut b, &edited).unwrap(), report(0, 1, 4));
-        assert!(by_short_id(&mut b, 5).is_none());
+        let live = b.export(false).unwrap();
+        assert!(live.tasks.iter().all(|t| t.title != "plain"));
     }
 
     #[test]

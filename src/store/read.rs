@@ -79,7 +79,9 @@ impl Reader<'_> {
 
     /// Every task, deleted ones included, oldest first.
     pub(crate) fn all_tasks(&self) -> Result<Vec<Task>> {
-        self.load("", "ORDER BY t.created_at, t.id", &[])
+        // Short IDs break ties within one millisecond, so a restore numbers
+        // tasks in the order they were made.
+        self.load("", "ORDER BY t.created_at, t.short_id, t.id", &[])
     }
 
     /// A project by ID, live or deleted (tests only).

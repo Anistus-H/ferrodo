@@ -85,14 +85,12 @@ fn subcommands(cmd: &clap::Command, page: &mut Vec<u8>) {
         let mut heading = Roff::default();
         heading.control("SS", [name]);
         page.extend(heading.to_roff().into_bytes());
-        let own = sub
-            .clone()
-            .mut_args(|arg| {
-                let inherited = arg.is_global_set() || arg.get_id() == "help";
-                arg.hide(inherited)
-            })
-            .disable_help_subcommand(true);
-        let man = Man::new(own);
+        let mut own = own_args(sub).disable_help_subcommand(true);
+        // clap's own usage line, as `--help` prints it (`<ID>...` for a
+        // list of values, which clap_mangen's synopsis leaves out).
+        let usage = own.render_usage().to_string();
+        let usage = usage.strip_prefix("Usage: ").unwrap_or(&usage).to_string();
+        let man = Man::new(own.override_usage(usage));
         let parts: [Part; 3] = [
             Man::render_synopsis_section,
             Man::render_description_section,
@@ -111,14 +109,49 @@ fn subcommands(cmd: &clap::Command, page: &mut Vec<u8>) {
                 page.extend(line.as_bytes());
                 page.push(b'\n');
             }
+            if n == 0 {
+                aliases(sub, page);
+            }
         }
         subcommands(sub, page);
     }
 }
 
-/// QUICK-ADD, FILES, ENVIRONMENT and EXIT STATUS.
+/// A copy of `sub` with the options it inherits (the global ones, and
+/// `-h`) hidden, since OPTIONS lists them once; its own hidden options stay
+/// hidden.
+fn own_args(sub: &clap::Command) -> clap::Command {
+    sub.clone().mut_args(|arg| {
+        let inherited = arg.is_global_set() || arg.get_id() == "help";
+        if inherited { arg.hide(true) } else { arg }
+    })
+}
+
+/// `Alias: fdo rm` lines for a subcommand's visible aliases.
+fn aliases(sub: &clap::Command, page: &mut Vec<u8>) {
+    let parent = sub
+        .get_bin_name()
+        .and_then(|name| name.rsplit_once(' '))
+        .map_or("fdo", |(parent, _)| parent);
+    for alias in sub.get_visible_aliases() {
+        let mut roff = Roff::default();
+        roff.control("PP", []);
+        roff.text([roman(format!("Alias: {parent} {alias}"))]);
+        page.extend(roff.to_roff().into_bytes());
+    }
+}
+
+/// QUICK-ADD, FILTERS, FILES, ENVIRONMENT and EXIT STATUS.
 fn extra_sections() -> String {
     let mut roff = Roff::default();
+    for section in [quick_add, filters, files, environment, exit_status] {
+        section(&mut roff);
+    }
+    roff.to_roff()
+}
+
+/// QUICK-ADD: the words `fdo add` understands.
+fn quick_add(roff: &mut Roff) {
     roff.control("SH", ["QUICK-ADD"]);
     roff.text([roman(
         "fdo add reads a task from plain words. These words have a meaning; every other word \
@@ -144,7 +177,7 @@ fn extra_sections() -> String {
         ("\\word", "The word as it is, in the title (e.g. \\@home)."),
     ];
     for (term, text) in quick_add {
-        definition(&mut roff, bold(term), text);
+        definition(roff, bold(term), text);
     }
     roff.control("PP", []);
     roff.text([roman(
@@ -155,7 +188,49 @@ fn extra_sections() -> String {
         "fdo edit takes the same words, plus -tag to remove a tag and none to clear: \
          @none, p:none, due:none, every:none. Use --title to change the title.",
     )]);
+}
 
+/// FILTERS: the filter words of the listings.
+fn filters(roff: &mut Roff) {
+    roff.control("SH", ["FILTERS"]);
+    roff.text([roman(
+        "fdo list (or ls), today, upcoming and inbox take filter words; a task is listed when \
+         it matches every word:",
+    )]);
+    let filters = [
+        (
+            "text, e.g. login",
+            "Its title or notes contain the text (case ignored).",
+        ),
+        (
+            "@project, @none",
+            "In that project (e.g. @work), or in none.",
+        ),
+        ("+tag", "Has the tag (e.g. +bug)."),
+        ("-tag", "Doesn't have the tag (e.g. -old)."),
+        ("p:high, p:med, p:low, p:none", "That priority, or none."),
+        (
+            "due:DATE, due:overdue, due:none",
+            "Due on that day (dates as in QUICK-ADD), due before today, or with no due date.",
+        ),
+        (
+            "by:DATE, by:week",
+            "Due on or before that day; by:week means by:+7d (overdue tasks included).",
+        ),
+        (
+            "is:open, is:done, is:all",
+            "Open, done or both; is: replaces the view's own default.",
+        ),
+    ];
+    for (term, text) in filters {
+        definition(roff, bold(term), text);
+    }
+    roff.control("PP", []);
+    roff.text([roman("Example: fdo list @work +bug by:fri")]);
+}
+
+/// FILES: the database, its upgrade backups and the config.
+fn files(roff: &mut Roff) {
     roff.control("SH", ["FILES"]);
     let files = [
         (
@@ -174,9 +249,12 @@ fn extra_sections() -> String {
         ),
     ];
     for (term, text) in files {
-        definition(&mut roff, bold(term), text);
+        definition(roff, bold(term), text);
     }
+}
 
+/// ENVIRONMENT: the variables `fdo` reads.
+fn environment(roff: &mut Roff) {
     roff.control("SH", ["ENVIRONMENT"]);
     let environment = [
         ("FERRODO_DB", "The database file, when --db isn't given."),
@@ -202,9 +280,12 @@ fn extra_sections() -> String {
         ),
     ];
     for (term, text) in environment {
-        definition(&mut roff, bold(term), text);
+        definition(roff, bold(term), text);
     }
+}
 
+/// EXIT STATUS: what each exit code means.
+fn exit_status(roff: &mut Roff) {
     roff.control("SH", ["EXIT STATUS"]);
     let codes = [
         (
@@ -217,9 +298,8 @@ fn extra_sections() -> String {
         ("4", "Refused: needs --force or --yes."),
     ];
     for (code, text) in codes {
-        definition(&mut roff, roman(code), text);
+        definition(roff, roman(code), text);
     }
-    roff.to_roff()
 }
 
 /// A `.TP` paragraph: `term` on its line, `text` indented below.
@@ -264,6 +344,7 @@ mod tests {
             ".SH OPTIONS",
             ".SH COMMANDS",
             ".SH QUICK-ADD",
+            ".SH FILTERS",
             ".SH FILES",
             ".SH ENVIRONMENT",
             ".SH \"EXIT STATUS\"",
@@ -285,6 +366,82 @@ mod tests {
         assert!(lines.next().unwrap().starts_with(".TH FDO 1"));
         let after: Vec<&str> = lines.take(4).collect();
         assert_eq!(&after[2..], [".nh", ".ad l"], "{after:?}");
+    }
+
+    /// The filters shown in the FILTERS section; each one parses (tested).
+    const FILTER_EXAMPLES: [&str; 10] = [
+        "login",
+        "@work",
+        "@none",
+        "+bug",
+        "-old",
+        "p:none",
+        "due:overdue",
+        "due:none",
+        "by:week",
+        "is:done",
+    ];
+
+    #[test]
+    fn filters_section_examples_parse() {
+        let page = man_page();
+        let today: jiff::civil::Date = "2026-10-09".parse().unwrap();
+        for example in FILTER_EXAMPLES {
+            crate::parse::parse_filter(example, today)
+                .unwrap_or_else(|err| panic!("{example}: {err}"));
+            let shown = example.replace('-', "\\-");
+            assert!(page.contains(&shown), "{example} not in the page");
+        }
+    }
+
+    #[test]
+    fn by_week_includes_overdue_tasks() {
+        let page = man_page();
+        assert!(
+            page.contains("by:week means by:+7d (overdue tasks included)"),
+            "by:week wording"
+        );
+        let today: jiff::civil::Date = "2026-10-09".parse().unwrap();
+        crate::parse::parse_filter("by:+7d", today).unwrap();
+    }
+
+    #[test]
+    fn aliases_are_shown() {
+        let page = man_page();
+        for (command, alias) in [("delete", "rm"), ("list", "ls")] {
+            let section = &page[page.find(&format!(".SS \"fdo {command}\"")).unwrap()..];
+            let section = &section[..section[4..].find(".SS").map_or(section.len(), |n| n + 4)];
+            assert!(
+                section.contains(&format!("Alias: fdo {alias}")),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_value_synopsis() {
+        let page = man_page();
+        let done = &page[page.find(".SS \"fdo done\"").unwrap()..];
+        let line = done.lines().nth(1).unwrap();
+        assert!(line.contains("<ID>..."), "{line}");
+    }
+
+    #[test]
+    fn hidden_options_stay_hidden() {
+        let cmd = clap::Command::new("x")
+            .arg(clap::Arg::new("secret").long("secret").hide(true))
+            .arg(clap::Arg::new("shown").long("shown"))
+            .arg(clap::Arg::new("db").long("db").global(true));
+        let own = own_args(&cmd);
+        let hidden = |id: &str| {
+            own.get_arguments()
+                .find(|a| a.get_id() == id)
+                .unwrap()
+                .is_hide_set()
+        };
+        assert!(hidden("secret"));
+        assert!(!hidden("shown"));
+        assert!(hidden("db"));
     }
 
     #[test]

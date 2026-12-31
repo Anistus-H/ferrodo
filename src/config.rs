@@ -213,9 +213,12 @@ impl Config {
     /// Every problem in the file, in file order. A TOML syntax error is
     /// reported alone, since the rest of the file can't be read reliably.
     pub fn parse(text: &str) -> Result<Config, Vec<Problem>> {
+        // Some editors start a UTF-8 file with a byte-order mark; skipping
+        // it keeps line 1's columns right.
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         let table = DeTable::parse(text).map_err(|err| {
             let offset = err.span().map_or(0, |span| span.start);
-            vec![problem(text, offset, err.message().trim().to_string())]
+            vec![problem(text, offset, syntax_message(err.message()))]
         })?;
         let mut checker = Checker {
             config: Config::default(),
@@ -308,6 +311,8 @@ impl Checker {
                 format!("{name:?} belongs in [{home}]")
             } else if let Some(near) = closest(name, own) {
                 format!("unknown key {name:?} in [{section}] (did you mean {near:?}?)")
+            } else if let Some((near, home)) = closest_elsewhere(name, section) {
+                format!("unknown key {name:?} in [{section}] (did you mean {near:?} in [{home}]?)")
             } else {
                 format!("unknown key {name:?} in [{section}]")
             };
@@ -364,6 +369,24 @@ impl Checker {
             _ => unreachable!("every known setting is handled"),
         }
     }
+}
+
+/// A setting of another section close to `name`, with its section.
+fn closest_elsewhere(name: &str, section: &str) -> Option<(&'static str, &'static str)> {
+    SECTIONS
+        .iter()
+        .filter(|(other, _)| *other != section)
+        .find_map(|(other, keys)| closest(name, keys).map(|near| (near, *other)))
+}
+
+/// The toml crate's syntax message without its `, expected nothing` tail,
+/// which says nothing to a reader.
+fn syntax_message(message: &str) -> String {
+    let message = message.trim();
+    message
+        .strip_suffix(", expected nothing")
+        .unwrap_or(message)
+        .to_string()
 }
 
 /// The section a setting belongs in, if `name` is a setting.
@@ -808,6 +831,42 @@ mod tests {
                 "1:8: unknown key \"ü\" in [ui]",
                 "1:17: unknown key \"sidebr\" in [ui]"
             ]
+        );
+    }
+
+    #[test]
+    fn byte_order_mark() {
+        assert_eq!(
+            problems("\u{FEFF}[uii]\n"),
+            ["1:2: unknown section [uii] (did you mean [ui]?)"]
+        );
+        assert_eq!(parsed("\u{FEFF}[general]\nundo_depth = 3\n").undo_depth, 3);
+    }
+
+    #[test]
+    fn syntax_messages_are_trimmed() {
+        let found = problems("[general]\nundo_depth = 01\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(!found[0].ends_with(", expected nothing"), "{found:?}");
+        assert!(found[0].starts_with("2:"), "{found:?}");
+    }
+
+    #[test]
+    fn suggestions_cross_sections() {
+        assert_eq!(
+            problems("[ui]\neditr = \"vi\"\n"),
+            ["2:1: unknown key \"editr\" in [ui] (did you mean \"editor\" in [general]?)"]
+        );
+        assert_eq!(
+            problems("[general]\ndate_fromat = \"%d\"\n"),
+            [
+                "2:1: unknown key \"date_fromat\" in [general] (did you mean \"date_format\" in [ui]?)"
+            ]
+        );
+        // A suggestion from the same section keeps its wording.
+        assert_eq!(
+            problems("[ui]\ndate_fromat = \"%d\"\n"),
+            ["2:1: unknown key \"date_fromat\" in [ui] (did you mean \"date_format\"?)"]
         );
     }
 

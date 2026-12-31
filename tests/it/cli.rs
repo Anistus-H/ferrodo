@@ -1,5 +1,7 @@
 //! End-to-end tests of the `fdo` binary: exit codes, environment, stderr.
 
+use predicates::prelude::PredicateBooleanExt;
+
 use crate::support::Home;
 
 #[test]
@@ -69,11 +71,10 @@ fn a_hash_id_is_a_usage_error() {
 #[test]
 fn no_command_without_a_terminal() {
     let home = Home::new();
-    home.fdo()
-        .assert()
-        .code(2)
-        .stdout("")
-        .stderr("error: the TUI needs a terminal\nhint: see 'fdo --help'\n");
+    home.fdo().assert().code(2).stdout("").stderr(
+        "error: fdo has no TUI yet\n\
+             hint: it comes in a later version; see 'fdo --help' for the commands\n",
+    );
 }
 
 #[test]
@@ -350,4 +351,16 @@ fn tag_merge_then_undo() {
     let tags = stdout_of(home.fdo().arg("tags"));
     assert!(tags.contains("+bug"), "{tags}");
     assert!(tags.contains("+defect"), "{tags}");
+}
+
+#[test]
+fn crash_message_only_on_panic() {
+    // The crash hook is installed for every run; ordinary errors keep their
+    // own message and exit code.
+    let home = Home::new();
+    home.fdo()
+        .args(["done", "99"])
+        .assert()
+        .code(3)
+        .stderr(predicates::str::contains("crashed").not());
 }

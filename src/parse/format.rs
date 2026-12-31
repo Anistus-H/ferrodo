@@ -121,6 +121,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn abbreviations_round_trip() {
+        let today = d("2026-10-09");
+        let parsed = parse_quick_add("x due:thurs every:tues,thu", today).unwrap();
+        assert_eq!(format_draft(&parsed), "x due:2026-10-15 every:tue,thu");
+        assert_eq!(
+            parse_quick_add(&format_draft(&parsed), today).unwrap(),
+            parsed
+        );
+    }
+
     fn full_draft() -> TaskDraft {
         TaskDraft {
             project: ProjectName::new("work"),

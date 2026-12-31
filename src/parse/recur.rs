@@ -11,8 +11,8 @@ use super::{count, weekday};
 /// |---|---|
 /// | `day`, `week`, `month`, `year` | every 1 of that unit |
 /// | `Nd`, `Nw`, `Nm`, `Ny` (N = 1–999) | every N units |
-/// | `weekday` | Monday to Friday |
-/// | comma-separated day names, short or full, any order | those weekdays |
+/// | `weekday`, `weekdays` | Monday to Friday |
+/// | comma-separated day names (short, full, or `tues`/`weds`/`thur`/`thurs`), any order | those weekdays |
 ///
 /// Repeated days count once, and a list of exactly Monday to Friday is the
 /// same rule as `weekday`. Every canonical form ([`RecurRule`]'s `Display`)
@@ -26,7 +26,7 @@ pub fn parse_rule(text: &str) -> Option<RecurRule> {
         "week" => every(1, Unit::Week),
         "month" => every(1, Unit::Month),
         "year" => every(1, Unit::Year),
-        "weekday" => Some(RecurRule::On(WeekdaySet::WEEKDAYS)),
+        "weekday" | "weekdays" => Some(RecurRule::On(WeekdaySet::WEEKDAYS)),
         _ if text.starts_with(|c: char| c.is_ascii_digit()) => {
             let unit = match text.chars().last()? {
                 'd' => Unit::Day,
@@ -55,6 +55,17 @@ mod tests {
             let rule = parse_rule(input).map(|rule| rule.to_string());
             assert_eq!(rule.as_deref(), Some(expected), "{input:?}");
         }
+    }
+
+    #[test]
+    fn abbreviations_in_rules() {
+        check(&[
+            ("weekdays", "weekday"),
+            ("WEEKDAYS", "weekday"),
+            ("tues,thurs", "tue,thu"),
+            ("weds,thur", "wed,thu"),
+            ("tues,thu", "tue,thu"),
+        ]);
     }
 
     #[test]
@@ -125,7 +136,6 @@ mod tests {
             "2x",
             "2ww",
             "days",
-            "weekdays",
             "mon,,thu",
             "mon,",
             ",mon",
