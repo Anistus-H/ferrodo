@@ -184,22 +184,24 @@ pub(crate) fn listing(
     lines
 }
 
-/// `6 tasks · 2 due today · 1 overdue`: the listed tasks (top-level rows
-/// that aren't context rows, and subtasks; outside the Done view only open
-/// subtasks, since done ones are shown for context), then how many open ones
-/// are due today and overdue, each only when above 0. The Done view shows
-/// just the count.
+/// `6 tasks · 2 due today · 1 overdue`: the listed tasks that match the
+/// view and filter (top-level rows that aren't context rows, and subtasks
+/// that match by themselves; not those shown only with their parent), then
+/// how many open ones are due today and overdue, each only when above 0.
+/// The Done view shows just the count.
 fn summary(rows: &[ViewRow], layout: Layout, today: Date) -> String {
     let done_view = layout == Layout::Done;
     let tasks: Vec<&Task> = rows
         .iter()
         .filter(|row| !row.context)
         .map(|row| &row.task)
-        .chain(
-            rows.iter()
-                .flat_map(|row| &row.subtasks)
-                .filter(|sub| done_view || !sub.status.is_done()),
-        )
+        .chain(rows.iter().flat_map(|row| {
+            row.subtasks
+                .iter()
+                .zip(&row.subtask_matched)
+                .filter(|(_, matched)| **matched)
+                .map(|(sub, _)| sub)
+        }))
         .collect();
     let mut parts = vec![count(tasks.len(), "task")];
     if !done_view {
@@ -295,7 +297,8 @@ fn table(rows: &[ViewRow], layout: Layout, today: Date, output: &Output) -> Vec<
         if has_tags {
             cells.push(Cell::painted(format::tags(&task.tags), Role::Tag));
         }
-        if layout == Layout::Done {
+        // Only done tasks: a context row in the done view is open.
+        if layout == Layout::Done && task.status.is_done() {
             strike(&mut cells, flex);
         }
         cells

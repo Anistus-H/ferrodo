@@ -1338,6 +1338,36 @@ mod tests {
     }
 
     #[test]
+    fn summary_counts_done_subtasks_a_status_filter_matches() {
+        // work_week has the done subtask 3 under the open task 2.
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["done", "5"]);
+        let (result, out, _) = run_full(&mut s, &["list", "is:done"], false, Some(80));
+        result.unwrap();
+        // The context row (Write tests) isn't counted; 3 and 5 are.
+        assert_eq!(out.lines().last(), Some("2 tasks"), "{out}");
+        let (result, out, _) = run_full(&mut s, &["list", "is:all"], false, Some(80));
+        result.unwrap();
+        assert_eq!(
+            out.lines().last(),
+            Some("5 tasks · 1 due today · 1 overdue"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn done_view_does_not_strike_open_context_rows() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (result, out, _) = run_full(&mut s, &["list", "--view", "done"], true, None);
+        result.unwrap();
+        assert!(out.contains("\x1b[2m(Write tests) (1/2)\x1b[0m"), "{out}");
+        assert!(!out.contains("\x1b[2;9m(Write tests)"), "{out}");
+        assert!(out.contains("\x1b[2;9m└ [x] unit\x1b[0m"), "{out}");
+    }
+
+    #[test]
     fn summary_in_done_view_is_just_the_count() {
         let (_tmp, mut s) = service();
         ok(&mut s, &["add", "Buy milk due:today"]);

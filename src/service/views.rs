@@ -44,6 +44,10 @@ pub struct ViewRow {
     pub context: bool,
     /// The subtasks shown under it, oldest first.
     pub subtasks: Vec<Task>,
+    /// Per shown subtask, whether it matches the view and filter itself;
+    /// the others are shown only with their parent (open subtasks, or done
+    /// ones with `ui.show_done_subtasks`).
+    pub subtask_matched: Vec<bool>,
     /// `(done, total)` over all of the task's live subtasks, shown or not,
     /// for progress like `(1/3)`.
     pub subtask_counts: (usize, usize),
@@ -105,15 +109,16 @@ impl TaskService {
             let Some(task) = tasks[row.row].take() else {
                 continue;
             };
-            let subtasks = row
+            let (subtasks, subtask_matched) = row
                 .subtasks
                 .into_iter()
-                .filter_map(|k| tasks[k].take())
-                .collect();
+                .filter_map(|(k, matched)| tasks[k].take().map(|task| (task, matched)))
+                .unzip();
             rows.push(ViewRow {
                 task,
                 context: row.context,
                 subtasks,
+                subtask_matched,
                 subtask_counts: row.subtask_counts,
             });
         }
@@ -278,7 +283,8 @@ type Key = (
 pub(super) struct Layout {
     pub row: usize,
     pub context: bool,
-    pub subtasks: Vec<usize>,
+    /// The shown subtasks, each with whether it matches by itself.
+    pub subtasks: Vec<(usize, bool)>,
     pub subtask_counts: (usize, usize),
 }
 
@@ -358,7 +364,7 @@ pub(super) fn layout(
                 Layout {
                     row: i,
                     context: false,
-                    subtasks: kids,
+                    subtasks: kids.into_iter().map(|k| (k, matches[k])).collect(),
                     subtask_counts,
                 },
             ));
@@ -372,7 +378,7 @@ pub(super) fn layout(
                 Layout {
                     row: i,
                     context: true,
-                    subtasks: kids,
+                    subtasks: kids.into_iter().map(|k| (k, true)).collect(),
                     subtask_counts,
                 },
             ));
