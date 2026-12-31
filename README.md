@@ -1,8 +1,197 @@
 # ferrodo
 
-A fast, local-first todo manager for the terminal, with a CLI and a TUI.
+A fast, local-first todo manager for the command line. Add a task in one line, list what's due,
+and keep everything in a single file on your own machine: no account, no server, no sync.
 
-**Work in progress:** not usable yet.
+```console
+$ fdo add Fix login bug @work +backend p:h due:fri
+added 1: Fix login bug
+$ fdo list
+ ID  PRI  DUE       TITLE              PROJECT  TAGS
+  1  !!!  Oct 16    Fix login bug      work     +backend
+  2       today     Buy milk
+  5       today     Water plants
+  3       tomorrow  Write tests (0/1)  work
+  4                 └ [ ] unit tests
+```
+
+The command is `fdo`. It runs on Linux (x86_64 and arm64), including WSL 2.
+
+**Status:** 0.1.0 is the first release, with the full command line. A full-screen terminal UI is
+planned for 0.2.0.
+
+## Install
+
+**Installer** (no Rust needed): downloads the right prebuilt binary, checks it, and puts `fdo` in
+`~/.local/bin`:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Anistus-H/ferrodo/releases/latest/download/ferrodo-installer.sh | sh
+```
+
+**With cargo-binstall** (downloads the same prebuilt binary):
+
+```sh
+cargo binstall ferrodo
+```
+
+**From source** with Rust 1.89 or newer:
+
+```sh
+cargo install ferrodo --locked
+```
+
+The [release page](https://github.com/Anistus-H/ferrodo/releases/latest) also has the archives
+(with the man page and shell completions) and their SHA-256 checksums.
+
+To uninstall, delete `~/.local/bin/fdo` (or run `cargo uninstall ferrodo`). Your tasks stay in
+`~/.local/share/ferrodo/` until you delete that folder too.
+
+## Quick start
+
+```sh
+fdo add Buy milk due:today             # add a task
+fdo add Write tests @work due:tomorrow
+fdo today                              # what's due today or overdue
+fdo done 2                             # complete task 2
+fdo undo                               # changed your mind
+```
+
+Every task gets a short number (`1`, `2`, …) to refer to it. Numbers are never reused.
+
+## Adding tasks
+
+`fdo add` reads a task from plain words. These words have a meaning; every other word is part of
+the title:
+
+| Word | Meaning |
+|---|---|
+| `@work` | the project (one per task) |
+| `+backend` | a tag (any number) |
+| `p:high`, `p:med`, `p:low` (or `p:h`, `p:m`, `p:l`) | the priority |
+| `due:fri` | the due date: `today`, `tomorrow`, `mon`…`sun` (the next one), `+3d`, `+2w`, `+1m`, `+1y`, or `2026-10-20` |
+| `every:week` | repeat once done: `day`, `week`, `month`, `year`, `2w`, `weekday`, or days like `mon,thu` |
+| `\@home` | a backslash keeps a word as it is, in the title |
+
+```sh
+fdo add Water plants every:3d          # due today, then every 3 days after it's done
+fdo add unit tests --parent 3          # a subtask of task 3
+fdo add Plan trip --note "Check train times first"
+```
+
+A repeating task without `due:` starts today (or on the first matching day). Completing it creates
+the next one.
+
+## Listing and filtering
+
+| Command | Shows |
+|---|---|
+| `fdo list` (or `ls`) | all open tasks |
+| `fdo today` | open tasks due today or earlier |
+| `fdo upcoming` | open tasks due after today, grouped by date |
+| `fdo inbox` | open tasks with no project |
+| `fdo list --view done` | completed tasks |
+| `fdo show 1` | one task in full, with its subtasks and notes |
+| `fdo projects`, `fdo tags` | projects and tags with open tasks, and how many |
+
+Every listing takes filter words; a task is listed when it matches all of them:
+
+| Filter | Matches |
+|---|---|
+| `login` | the title or notes contain the text (case ignored) |
+| `@work`, `@none` | in that project, or in none |
+| `+bug`, `-old` | has the tag, or doesn't |
+| `p:high` … `p:none` | that priority, or none |
+| `due:fri`, `due:overdue`, `due:none` | due on that day, before today, or with no due date |
+| `by:fri`, `by:week` | due on or before that day (`by:week` is `by:+7d`; overdue tasks included) |
+| `is:open`, `is:done`, `is:all` | open, done or both |
+
+```sh
+fdo list @work +bug by:fri
+fdo today --json                       # JSON for scripts (every listing and show have --json)
+```
+
+## Changing tasks
+
+```sh
+fdo edit 1 p:m due:mon +urgent -old    # change fields; -tag removes a tag
+fdo edit 1 @none due:none              # none clears a field
+fdo edit 2 --title "Buy oat milk"
+fdo note 1                             # write the notes in your editor
+fdo done 1 3                           # complete several tasks at once
+fdo done 3 --force                     # a parent and its open subtasks
+fdo reopen 1
+fdo delete 2                           # or rm; undo brings it back
+fdo project rename work job            # rename (or merge into an existing name)
+fdo tag rename bug defect
+fdo undo                               # undo the last change, again and again
+```
+
+The editor is `general.editor` from the config file, else `$VISUAL`, else `$EDITOR`, else `nano`
+or `vi`.
+
+## Backups and moving to another machine
+
+```sh
+fdo export -o backup.json              # everything, as one JSON file
+fdo export --include-deleted -o full.json
+fdo import backup.json                 # merge into this list: the newer edit of each task wins
+fdo import backup.json --replace --yes # make the list exactly the file
+ssh old-machine fdo export | fdo import -
+```
+
+An import is checked completely before anything changes, and one `fdo undo` reverses it.
+
+## Configuration
+
+ferrodo works without a config file. To change a setting:
+
+```sh
+fdo config init                        # write a commented config file with the defaults
+fdo config path                        # where the config file and the database are
+fdo config check                       # check the file; every mistake with its line and column
+```
+
+The settings, in `~/.config/ferrodo/config.toml`:
+
+```toml
+[general]
+auto_complete_parent = false   # complete a parent when its last subtask is done
+editor = ""                    # e.g. "nano" or "code --wait"
+undo_depth = 100               # how far fdo undo can go back (1 to 10000)
+
+[ui]
+date_format = "%b %d"          # strftime format for dates, e.g. "%d/%m"
+show_done_subtasks = true      # list done subtasks under their parent
+```
+
+`--db` / `FERRODO_DB` and `--config` / `FERRODO_CONFIG` point fdo at another database or config
+file. `NO_COLOR` turns colors off.
+
+## Shell completions and the man page
+
+The release archives include them; you can also generate them:
+
+```sh
+mkdir -p ~/.local/share/bash-completion/completions
+fdo completions bash > ~/.local/share/bash-completion/completions/fdo
+mkdir -p ~/.zfunc   # zsh: add fpath=(~/.zfunc $fpath) before compinit in ~/.zshrc
+fdo completions zsh > ~/.zfunc/_fdo
+fdo completions fish > ~/.config/fish/completions/fdo.fish
+mkdir -p ~/.local/share/man/man1 && fdo man > ~/.local/share/man/man1/fdo.1
+```
+
+`fdo completions elvish` prints the Elvish script. `man fdo` then covers every command, the
+quick-add and filter words, files, environment variables and exit codes.
+
+## Where your data lives
+
+Everything is in one SQLite database, `~/.local/share/ferrodo/ferrodo.db` (or under
+`$XDG_DATA_HOME`). Before a newer fdo upgrades its format, it saves a copy next to it as
+`ferrodo.db.bak-v<N>`.
+
+**On WSL**, keep the database on the Linux side (the default), not under `/mnt/c/…`: SQLite's
+locking is unreliable on Windows drives, and fdo warns if it's there.
 
 ## License
 
