@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Listings in a terminal end with a summary line, e.g. `6 tasks · 2 due today · 1 overdue`.
+  Piped output and `--json` are unchanged.
+
+### Changed
+
+- Colour in listings (priorities, projects, tags, a bold header; done tasks in the done view dimmed
+  and struck through), in `fdo show`, in the `added` / `completed` / `reopened` / `deleted` /
+  `undid:` messages, and in `error:` / `hint:` labels. It uses only the 16 terminal colours, so it
+  follows your theme; `NO_COLOR` and `--color` work as before, and errors check their own stream.
+
 ## [0.1.0] - 2026-12-31
 
 The first release: the complete command line. A full-screen terminal UI is planned for 0.2.0.

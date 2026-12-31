@@ -13,6 +13,7 @@ use super::editor::{Draft, NoteEditor};
 use super::files::through_links;
 use super::format;
 use super::output::{self, Layout};
+use super::style;
 use crate::error::{Error, Result};
 use crate::exchange::{ProjectJson, TagJson, TaskJson, read_export};
 use crate::model::ShortId;
@@ -166,6 +167,10 @@ pub(crate) fn execute(
     if output.quiet {
         return Ok(());
     }
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| style::verb(line, output.color))
+        .collect();
     print(out, &lines, SAVED)
 }
 
@@ -1301,6 +1306,159 @@ mod tests {
             listed(&mut s, &["-q", "list", "@nope"]),
             (String::new(), String::new())
         );
+    }
+
+    /// `work_week` plus a project-less parent whose subtask is due today.
+    fn work_week_and_trip(s: &mut TaskService) {
+        work_week(s);
+        ok(s, &["add", "Plan trip"]);
+        ok(s, &["add", "book flights due:today", "--parent", "6"]);
+    }
+
+    #[test]
+    fn summary_counts_tasks_due_today_and_overdue() {
+        // Open: 1 (overdue), 2 (today), 5, 6, and the open subtasks 4 and 7
+        // (today); the done subtask 3 is shown but not counted.
+        let (_tmp, mut s) = service();
+        work_week_and_trip(&mut s);
+        let (result, out, _) = run_full(&mut s, &["list"], false, Some(80));
+        result.unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[lines.len() - 1], "6 tasks · 2 due today · 1 overdue");
+        assert_eq!(lines[lines.len() - 2], "");
+    }
+
+    #[test]
+    fn summary_skips_context_rows() {
+        let (_tmp, mut s) = service();
+        work_week_and_trip(&mut s);
+        let (result, out, _) = run_full(&mut s, &["list", "flights"], false, Some(80));
+        result.unwrap();
+        assert_eq!(out.lines().last(), Some("1 task · 1 due today"), "{out}");
+    }
+
+    #[test]
+    fn summary_counts_done_subtasks_a_status_filter_matches() {
+        // work_week has the done subtask 3 under the open task 2.
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["done", "5"]);
+        let (result, out, _) = run_full(&mut s, &["list", "is:done"], false, Some(80));
+        result.unwrap();
+        // The context row (Write tests) isn't counted; 3 and 5 are.
+        assert_eq!(out.lines().last(), Some("2 tasks"), "{out}");
+        let (result, out, _) = run_full(&mut s, &["list", "is:all"], false, Some(80));
+        result.unwrap();
+        assert_eq!(
+            out.lines().last(),
+            Some("5 tasks · 1 due today · 1 overdue"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn done_view_does_not_strike_open_context_rows() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (result, out, _) = run_full(&mut s, &["list", "--view", "done"], true, None);
+        result.unwrap();
+        assert!(out.contains("\x1b[2m(Write tests) (1/2)\x1b[0m"), "{out}");
+        assert!(!out.contains("\x1b[2;9m(Write tests)"), "{out}");
+        assert!(out.contains("\x1b[2;9m└ [x] unit\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn summary_in_done_view_is_just_the_count() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Buy milk due:today"]);
+        ok(&mut s, &["add", "Old errand due:2026-10-01"]);
+        ok(&mut s, &["done", "1", "2"]);
+        let (result, out, _) = run_full(&mut s, &["list", "--view", "done"], false, Some(80));
+        result.unwrap();
+        assert_eq!(out.lines().last(), Some("2 tasks"), "{out}");
+    }
+
+    #[test]
+    fn no_summary_when_piped() {
+        let (_tmp, mut s) = service();
+        work_week_and_trip(&mut s);
+        let (result, out, _) = run_full(&mut s, &["list"], false, None);
+        result.unwrap();
+        assert!(!out.contains(" overdue") && !out.ends_with("\n\n"), "{out}");
+        assert!(out.lines().all(|l| !l.is_empty()), "{out}");
+    }
+
+    #[test]
+    fn no_summary_with_json() {
+        let (_tmp, mut s) = service();
+        work_week_and_trip(&mut s);
+        let (result, out, _) = run_full(&mut s, &["list", "--json"], false, Some(80));
+        result.unwrap();
+        json(&out);
+    }
+
+    #[test]
+    fn summary_is_dim_with_color() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Buy milk"]);
+        let (result, out, _) = run_full(&mut s, &["list"], true, Some(80));
+        result.unwrap();
+        assert_eq!(out.lines().last(), Some("\x1b[2m1 task\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn show_is_colored() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (result, out, _) = run_full(&mut s, &["show", "2"], true, None);
+        result.unwrap();
+        assert!(out.starts_with("\x1b[1m2  Write tests\x1b[0m\n"), "{out}");
+        assert!(out.contains("    \x1b[2mStatus\x1b[0m     open"), "{out}");
+        assert!(
+            out.contains("\x1b[2mProject\x1b[0m    \x1b[34mwork\x1b[0m"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn messages_color_their_verb() {
+        let (_tmp, mut s) = service();
+        let (result, out, _) = run_full(&mut s, &["add", "Buy milk"], true, None);
+        result.unwrap();
+        assert_eq!(out, "\x1b[32madded\x1b[0m 1: Buy milk\n");
+        let (result, out, _) = run_full(&mut s, &["add", "Buy milk"], false, None);
+        result.unwrap();
+        assert_eq!(out, "added 2: Buy milk\n");
+    }
+
+    #[test]
+    fn priorities_projects_and_tags_are_colored() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["add", "Call mum p:m"]);
+        ok(&mut s, &["add", "Water plants p:l"]);
+        let (result, out, _) = run_full(&mut s, &["list"], true, None);
+        result.unwrap();
+        assert!(out.contains("\x1b[31m!!!\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[34mwork\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[35m+backend\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[33m!!\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2m!\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn only_the_done_view_strikes() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Buy milk @home"]);
+        ok(&mut s, &["done", "1"]);
+        let (result, out, _) = run_full(&mut s, &["list", "--view", "done"], true, None);
+        result.unwrap();
+        assert!(out.contains("\x1b[2;9mBuy milk\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2m1\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2mhome\x1b[0m"), "{out}");
+        let (result, out, _) = run_full(&mut s, &["list", "is:all"], true, None);
+        result.unwrap();
+        assert!(!out.contains("9m"), "{out}");
     }
 
     #[test]

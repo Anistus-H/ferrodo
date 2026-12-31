@@ -9,6 +9,7 @@ mod editor;
 mod files;
 mod format;
 mod output;
+mod style;
 mod table;
 
 use std::ffi::OsString;
@@ -25,14 +26,39 @@ use crate::store::Store;
 use args::{Cli, ColorChoice, Command};
 use commands::Output;
 
-/// Runs `fdo` with the process's arguments and environment. Argument errors
-/// and `--help` / `--version` are handled by clap, which exits by itself.
+/// Runs `fdo` and prints an error on stderr (its labels colored per
+/// `--color`, stderr being a terminal, and `NO_COLOR`), returning the exit
+/// code. Argument errors and `--help` / `--version` are handled by clap,
+/// which exits by itself.
+#[must_use]
+pub fn run() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    let no_color = std::env::var_os("NO_COLOR");
+    let color = stream_color(cli.color, io::stderr().is_terminal(), no_color.as_deref());
+    match main_with(cli) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            // Not eprintln!: it panics when stderr is closed.
+            let report = style::error_report(&err.report(), color);
+            let _ = writeln!(io::stderr().lock(), "{report}");
+            std::process::ExitCode::from(err.exit_code())
+        }
+    }
+}
+
+/// Runs `fdo` with the process's arguments and environment, leaving the
+/// error to the caller. Argument errors and `--help` / `--version` are
+/// handled by clap, which exits by itself.
 ///
 /// # Errors
 ///
 /// Any error of the command; the caller prints it and exits with its code.
 pub fn main() -> Result<()> {
-    let cli = Cli::parse();
+    main_with(Cli::parse())
+}
+
+/// [`main`] for already parsed arguments.
+fn main_with(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         return Err(Error::NotAllowed {
             reason: "fdo has no TUI yet".to_string(),
@@ -92,12 +118,7 @@ pub fn main() -> Result<()> {
 /// dates in `date_format`.
 fn output_for(quiet: bool, color: ColorChoice, date_format: String) -> Output {
     let terminal = io::stdout().is_terminal();
-    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
-    let color = match color {
-        ColorChoice::Always => true,
-        ColorChoice::Never => false,
-        ColorChoice::Auto => terminal && !no_color,
-    };
+    let color = stream_color(color, terminal, std::env::var_os("NO_COLOR").as_deref());
     let width = terminal.then(|| {
         terminal_size::terminal_size().map_or(80, |(terminal_size::Width(w), _)| usize::from(w))
     });
@@ -107,6 +128,20 @@ fn output_for(quiet: bool, color: ColorChoice, date_format: String) -> Output {
         width,
         tz: jiff::tz::TimeZone::system(),
         date_format,
+    }
+}
+
+/// Whether to color a stream: `--color always` / `never` as given; `auto`
+/// when the stream is a terminal and `NO_COLOR` is unset or empty.
+fn stream_color(
+    choice: ColorChoice,
+    is_terminal: bool,
+    no_color: Option<&std::ffi::OsStr>,
+) -> bool {
+    match choice {
+        ColorChoice::Always => true,
+        ColorChoice::Never => false,
+        ColorChoice::Auto => is_terminal && no_color.is_none_or(std::ffi::OsStr::is_empty),
     }
 }
 
@@ -229,6 +264,25 @@ mod tests {
         );
         // Nothing exists below the root: still absolute.
         assert!(wsl_path(Path::new("/nonexistent-fdo/x.db")).is_absolute());
+    }
+
+    #[test]
+    fn stream_color_follows_choice_terminal_and_no_color() {
+        use std::ffi::OsStr;
+        assert!(stream_color(
+            ColorChoice::Always,
+            false,
+            Some(OsStr::new("1"))
+        ));
+        assert!(!stream_color(ColorChoice::Never, true, None));
+        assert!(stream_color(ColorChoice::Auto, true, None));
+        assert!(!stream_color(
+            ColorChoice::Auto,
+            true,
+            Some(OsStr::new("1"))
+        ));
+        assert!(stream_color(ColorChoice::Auto, true, Some(OsStr::new(""))));
+        assert!(!stream_color(ColorChoice::Auto, false, None));
     }
 
     #[test]
