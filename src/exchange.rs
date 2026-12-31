@@ -95,6 +95,38 @@ pub struct ExportFile {
     pub tasks: Vec<TaskRecord>,
 }
 
+/// Reads an export file from `text`, checking its shape, `format` and
+/// `version` (the meaning of its values is checked by the import).
+///
+/// # Errors
+///
+/// The first problem as `<path>: <message>` (path `.` for the whole file,
+/// `tasks[3].due` for a field), with the hint to show: `nothing was
+/// imported`, or `upgrade fdo` for a newer version.
+pub fn read_export(text: &str) -> Result<ExportFile, (String, &'static str)> {
+    const HINT: &str = "nothing was imported";
+    let mut json = serde_json::Deserializer::from_str(text);
+    let file: ExportFile = serde_path_to_error::deserialize(&mut json)
+        .map_err(|err| (format!("{}: {}", err.path(), err.inner()), HINT))?;
+    json.end().map_err(|err| (format!(".: {err}"), HINT))?;
+    if file.format != EXPORT_FORMAT {
+        return Err((
+            format!("format: {:?} is not a ferrodo export", file.format),
+            HINT,
+        ));
+    }
+    match file.version {
+        EXPORT_VERSION => Ok(file),
+        0 => Err(("version: unknown export version 0".to_string(), HINT)),
+        newer => Err((
+            format!(
+                "version: export version {newer} is newer than this fdo reads ({EXPORT_VERSION})"
+            ),
+            "upgrade fdo",
+        )),
+    }
+}
+
 /// A project in an export file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -521,6 +553,81 @@ mod tests {
         let file: ExportFile = serde_json::from_str(&format!("{plain}}}")).unwrap();
         assert_eq!(file.tasks[0].tags, Vec::<String>::new());
         assert_eq!(file.tasks[0].notes, None);
+    }
+
+    fn read_error(text: &str) -> (String, &'static str) {
+        read_export(text).unwrap_err()
+    }
+
+    const HEADER: &str = r#""format": "ferrodo-export", "version": 1,
+        "exported_at": "2026-10-09T10:00:00.123Z", "projects": []"#;
+
+    fn with_task(task: &str) -> String {
+        format!("{{{HEADER}, \"tasks\": [{task}]}}")
+    }
+
+    const TASK: &str = r#"{"id": "01JA0000000000000000000010", "title": "t", "status": "open",
+        "created_at": "2026-10-09T10:00:00.123Z", "updated_at": "2026-10-09T10:00:00.123Z"}"#;
+
+    #[test]
+    fn read_reports_paths() {
+        assert!(read_export(&with_task(TASK)).is_ok());
+        let (message, hint) = read_error(&with_task(&TASK.replace("\"title\"", "\"titel\"")));
+        assert!(message.starts_with("tasks[0]"), "{message}");
+        assert!(message.contains("titel"), "{message}");
+        assert_eq!(hint, "nothing was imported");
+        let (message, _) = read_error(&with_task(&TASK.replace("\"open\"", "\"closed\"")));
+        assert!(message.starts_with("tasks[0].status: "), "{message}");
+        let (message, _) = read_error(&format!(
+            "{{{}, \"tasks\": []}}",
+            HEADER.replace("\"version\": 1", "\"version\": \"1\"")
+        ));
+        assert!(message.starts_with("version: "), "{message}");
+    }
+
+    #[test]
+    fn format_and_version() {
+        let file = |format: &str, version: &str| {
+            format!(
+                "{{{}, \"tasks\": []}}",
+                HEADER
+                    .replace("ferrodo-export", format)
+                    .replace("\"version\": 1", &format!("\"version\": {version}"))
+            )
+        };
+        assert_eq!(
+            read_error(&file("todo-backup", "1")),
+            (
+                "format: \"todo-backup\" is not a ferrodo export".to_string(),
+                "nothing was imported"
+            )
+        );
+        assert_eq!(
+            read_error(&file("ferrodo-export", "2")),
+            (
+                "version: export version 2 is newer than this fdo reads (1)".to_string(),
+                "upgrade fdo"
+            )
+        );
+        assert_eq!(
+            read_error(&file("ferrodo-export", "0")).0,
+            "version: unknown export version 0"
+        );
+    }
+
+    #[test]
+    fn wrong_shapes() {
+        let listing = r#"[{"short_id": 1, "id": "x"}]"#;
+        for text in ["", "[]", "{}", "null", listing, "{\"format\""] {
+            let (message, hint) = read_error(text);
+            assert!(!message.is_empty(), "{text}");
+            assert_eq!(hint, "nothing was imported", "{text}");
+        }
+        assert!(
+            read_error("{}").0.starts_with(".: "),
+            "{}",
+            read_error("{}").0
+        );
     }
 
     #[test]

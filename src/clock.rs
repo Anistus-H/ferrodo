@@ -49,7 +49,7 @@ pub struct Moment {
 }
 
 /// Drops the sub-millisecond part of a timestamp.
-fn truncate_to_millis(t: Timestamp) -> Timestamp {
+pub(crate) fn truncate_to_millis(t: Timestamp) -> Timestamp {
     let millis = TimestampRound::new()
         .smallest(Unit::Millisecond)
         .mode(RoundMode::Trunc);

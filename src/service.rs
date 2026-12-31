@@ -20,6 +20,8 @@ mod complete;
 mod delete;
 mod edit;
 mod export;
+#[expect(dead_code, reason = "the import itself comes in the next commit")]
+mod import;
 mod rename;
 mod views;
 
