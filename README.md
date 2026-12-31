@@ -29,6 +29,11 @@ planned for 0.2.0.
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Anistus-H/ferrodo/releases/latest/download/ferrodo-installer.sh | sh
 ```
 
+If `~/.local/bin` isn't on your `PATH` yet, the installer adds it through your shell startup files
+(`~/.profile`, `~/.bashrc`, `~/.zshrc`, and fish's `conf.d`). To skip that, run the last part as
+`| FERRODO_NO_MODIFY_PATH=1 sh`. On arm64 the prebuilt binary needs Ubuntu 22.04, Debian 12 or
+another system at least that new; on older ones, install from source.
+
 **With cargo-binstall** (downloads the same prebuilt binary):
 
 ```sh
@@ -44,8 +49,17 @@ cargo install ferrodo --locked
 The [release page](https://github.com/Anistus-H/ferrodo/releases/latest) also has the archives
 (with the man page and shell completions) and their SHA-256 checksums.
 
-To uninstall, delete `~/.local/bin/fdo` (or run `cargo uninstall ferrodo`). Your tasks stay in
-`~/.local/share/ferrodo/` until you delete that folder too.
+To uninstall, delete `~/.local/bin/fdo` (or run `cargo uninstall ferrodo`). If you used the
+installer, also:
+
+- delete the line `. "$HOME/.config/ferrodo/env.sh"` from `~/.profile`, `~/.bashrc` and `~/.zshrc`
+  (and `~/.bash_profile` or `~/.zshenv` if you have them), **before** deleting the files below,
+  or those shells will print an error every time they start
+- delete `~/.config/fish/conf.d/ferrodo.env.fish`
+- delete `env.sh`, `env.fish` and `ferrodo-receipt.json` from `~/.config/ferrodo/` (the folder
+  also holds your config file, if you made one)
+
+Your tasks stay in `~/.local/share/ferrodo/` until you delete that folder too.
 
 ## Quick start
 
@@ -118,12 +132,12 @@ fdo edit 1 p:m due:mon +urgent -old    # change fields; -tag removes a tag
 fdo edit 1 @none due:none              # none clears a field
 fdo edit 2 --title "Buy oat milk"
 fdo note 1                             # write the notes in your editor
-fdo done 1 3                           # complete several tasks at once
+fdo done 1 2                           # complete several tasks at once
 fdo done 3 --force                     # a parent and its open subtasks
 fdo reopen 1
 fdo delete 2                           # or rm; undo brings it back
 fdo project rename work job            # rename (or merge into an existing name)
-fdo tag rename bug defect
+fdo tag rename urgent important
 fdo undo                               # undo the last change, again and again
 ```
 
@@ -177,6 +191,7 @@ mkdir -p ~/.local/share/bash-completion/completions
 fdo completions bash > ~/.local/share/bash-completion/completions/fdo
 mkdir -p ~/.zfunc   # zsh: add fpath=(~/.zfunc $fpath) before compinit in ~/.zshrc
 fdo completions zsh > ~/.zfunc/_fdo
+mkdir -p ~/.config/fish/completions
 fdo completions fish > ~/.config/fish/completions/fdo.fish
 mkdir -p ~/.local/share/man/man1 && fdo man > ~/.local/share/man/man1/fdo.1
 ```
