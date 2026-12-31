@@ -3,13 +3,30 @@ name = "ferrodo"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "A fast, local-first todo manager for the terminal (CLI + TUI)"
+description = "A fast, local-first todo manager for the command line"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-keywords = ["todo", "tui", "cli", "productivity", "tasks"]
+keywords = ["todo", "cli", "tasks", "productivity", "gtd"]
 categories = ["command-line-utilities"]
 repository = "https://github.com/Anistus-H/ferrodo"
-publish = false # remove when the first release is ready
+homepage = "https://github.com/Anistus-H/ferrodo"
+# Only what building and installing needs (no tests, CI or lint configs).
+include = [
+    "src/**/*.rs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE-APACHE",
+    "LICENSE-MIT",
+    "docs/generated/**",
+]
+
+# `cargo binstall ferrodo` downloads the release archive dist builds.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "txz"
 
 [[bin]]
 name = "fdo"
@@ -46,6 +63,11 @@ todo = "warn"
 lto = true
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

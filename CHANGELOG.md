@@ -6,3 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-31
+
+The first release: the complete command line. A full-screen terminal UI is planned for 0.2.0.
+
+### Added
+
+- Quick-add: `fdo add Fix login bug @work +backend p:h due:fri every:week`, with projects, tags,
+  priorities, due dates (`today`, `fri`, `+3d`, `2026-10-20`, …) and repeating tasks.
+- Subtasks (one level), notes written in your editor, and `fdo show` for one task in full.
+- Views: `list` (`ls`), `today`, `upcoming`, `inbox` and `list --view done`, all narrowed by
+  filter words (`@work +bug -old p:h by:fri is:done text`).
+- `fdo edit`, `fdo note`, `done` (with `--force` for subtasks), `reopen`, `delete` (`rm`), and
+  `undo` for every change.
+- Repeating tasks: completing one creates the next, on the schedule's own dates.
+- Projects and tags: `fdo projects`, `fdo tags`, and `project rename` / `tag rename`, which merge
+  into an existing name.
+- `--json` output for every listing, `show`, `projects` and `tags`.
+- Backups: `fdo export` and `fdo import` (merge, or `--replace --yes`), checked completely before
+  anything changes, and undoable.
+- A config file (`fdo config init`, `path`, `check`) with five settings; every mistake is reported
+  with its line and column.
+- Shell completions (`fdo completions bash|zsh|fish|elvish`) and a man page (`fdo man`).
+- Prebuilt Linux binaries (x86_64, arm64, static musl) with a one-line installer.
+
+[Unreleased]: https://github.com/Anistus-H/ferrodo/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Anistus-H/ferrodo/releases/tag/v0.1.0

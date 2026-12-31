@@ -149,3 +149,33 @@ fn outputs_end_with_one_newline() {
         assert!(!out.ends_with(b"\n\n"), "{args:?}");
     }
 }
+
+/// The committed man page and completion scripts (shipped in the release
+/// archives and the crate) match what `fdo` prints now.
+#[test]
+fn generated_docs_are_up_to_date() {
+    let home = Home::new();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/generated");
+    let files: [(&[&str], &str); 5] = [
+        (&["man"], "fdo.1"),
+        (&["completions", "bash"], "completions/fdo.bash"),
+        (&["completions", "zsh"], "completions/_fdo"),
+        (&["completions", "fish"], "completions/fdo.fish"),
+        (&["completions", "elvish"], "completions/fdo.elv"),
+    ];
+    for (args, file) in files {
+        let printed = home
+            .fdo()
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let committed = std::fs::read(dir.join(file)).unwrap_or_default();
+        assert!(
+            printed == committed,
+            "docs/generated/{file} is out of date; run scripts/generate-docs.sh"
+        );
+    }
+}
