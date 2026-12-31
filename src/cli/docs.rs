@@ -58,7 +58,9 @@ pub(super) fn man_page() -> String {
 }
 
 /// The two lines every rendered part starts with (they define how `'` is
-/// printed), kept once, right after the `.TH` line, which must come first.
+/// printed), kept once, right after the `.TH` line, which must come first;
+/// then `.nh` and `.ad l` (no hyphenation, left-aligned), so paths and
+/// commands copied from the rendered page work.
 fn once_preamble(page: &str) -> String {
     const PREAMBLE: [&str; 2] = [".ie \\n(.g .ds Aq \\(aq", ".el .ds Aq '"];
     let mut lines = page.lines().filter(|line| !PREAMBLE.contains(line));
@@ -67,7 +69,7 @@ fn once_preamble(page: &str) -> String {
         text.push_str(title);
         text.push('\n');
     }
-    for line in PREAMBLE.into_iter().chain(lines) {
+    for line in PREAMBLE.into_iter().chain([".nh", ".ad l"]).chain(lines) {
         text.push_str(line);
         text.push('\n');
     }
@@ -272,6 +274,17 @@ mod tests {
                 .unwrap_or_else(|| panic!("{heading} missing or out of order"));
             at += found + heading.len();
         }
+    }
+
+    /// Paths and commands must stay whole when the page is rendered, so
+    /// nothing copied from it breaks: no hyphenation, left-aligned.
+    #[test]
+    fn no_hyphenation_or_justification() {
+        let page = man_page();
+        let mut lines = page.lines();
+        assert!(lines.next().unwrap().starts_with(".TH FDO 1"));
+        let after: Vec<&str> = lines.take(4).collect();
+        assert_eq!(&after[2..], [".nh", ".ad l"], "{after:?}");
     }
 
     #[test]
