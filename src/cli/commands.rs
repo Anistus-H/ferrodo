@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 
 use super::args::{Command, NameAction, ViewArg};
 use super::editor::{Draft, NoteEditor};
+use super::files::through_links;
 use super::format;
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
@@ -519,9 +520,12 @@ fn json_text(value: &impl serde::Serialize) -> Result<String> {
 
 /// Writes `text` and a newline to `file`, replacing it: through a temporary
 /// file (only the user can read it) in the same directory, synced and then
-/// renamed, so a crash never leaves half a backup.
+/// renamed, so a crash never leaves half a backup. When `file` is a symlink
+/// (a backup kept in a synced folder), the file it points to is written and
+/// the link kept.
 fn write_file(file: &Path, text: &str) -> Result<()> {
-    let dir = file
+    let target = through_links(file);
+    let dir = target
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
@@ -533,7 +537,7 @@ fn write_file(file: &Path, text: &str) -> Result<()> {
     writeln!(temp, "{text}")
         .and_then(|()| temp.as_file().sync_all())
         .map_err(io)?;
-    temp.persist(file).map_err(|err| io(err.error))?;
+    temp.persist(&target).map_err(|err| io(err.error))?;
     Ok(())
 }
 

@@ -172,3 +172,24 @@ fn import_then_undo() {
         .success()
         .stderr("no tasks\n");
 }
+
+#[test]
+fn export_writes_through_a_symlink() {
+    let home = Home::new();
+    home.fdo().args(["add", "a"]).assert().success();
+    let synced = home.dir.path().join("synced");
+    std::fs::create_dir(&synced).unwrap();
+    let real = synced.join("ferrodo.json");
+    let link = home.dir.path().join("backup.json");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    home.fdo()
+        .args(["export", "-o", link.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(
+        link.symlink_metadata().unwrap().is_symlink(),
+        "the link was replaced"
+    );
+    let file: ExportFile = serde_json::from_str(&std::fs::read_to_string(&real).unwrap()).unwrap();
+    assert_eq!(file.tasks.len(), 1);
+}

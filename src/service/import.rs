@@ -397,9 +397,12 @@ impl FileChecker {
         Ok(Some(canonical))
     }
 
-    /// Parents are top-level, a subtask shares its parent's project, and a
-    /// done live task has no open live subtask. Runs once every row is valid,
-    /// so `tasks` holds every row at its file index.
+    /// For live subtasks of live parents: the parent is top-level, the
+    /// subtask is in its project, and a done parent has no open subtask.
+    /// Deleted subtasks may break those rules (they don't follow their
+    /// parent's later changes), so for them only a loop of parents is
+    /// refused. Runs once every row is valid, so `tasks` holds every row at
+    /// its file index.
     fn relations(&mut self, tasks: &[FileTask]) {
         for (i, task) in tasks.iter().enumerate() {
             let Some(parent_id) = task.parent else {
@@ -409,6 +412,16 @@ impl FileChecker {
                 continue;
             };
             let parent = &tasks[j];
+            let live = task.deleted_at.is_none() && parent.deleted_at.is_none();
+            if !live {
+                if self.loops(tasks, i) {
+                    self.report(
+                        Row::Task(i),
+                        format!("tasks[{i}].parent_id: its parents loop back to it"),
+                    );
+                }
+                continue;
+            }
             if parent.parent.is_some() {
                 self.report(
                     Row::Task(i),
@@ -422,14 +435,31 @@ impl FileChecker {
                     ),
                 );
             }
-            let live = task.deleted_at.is_none() && parent.deleted_at.is_none();
-            if live && parent.status.is_done() && !task.status.is_done() {
+            if parent.status.is_done() && !task.status.is_done() {
                 self.report(
                     Row::Task(j),
                     format!("tasks[{j}].status: a done task has an open subtask (tasks[{i}])"),
                 );
             }
         }
+    }
+
+    /// Whether following parents from `tasks[start]` comes back to it.
+    fn loops(&self, tasks: &[FileTask], start: usize) -> bool {
+        let mut at = start;
+        for _ in 0..tasks.len() {
+            let Some(next) = tasks[at]
+                .parent
+                .and_then(|parent| self.task_rows.get(&parent.to_string()).copied())
+            else {
+                return false;
+            };
+            if next == start {
+                return true;
+            }
+            at = next;
+        }
+        false
     }
 }
 
@@ -491,7 +521,10 @@ impl TaskService {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
     Insert,
-    Update,
+    /// `renamed`: its name changes, so it is written in two steps.
+    Update {
+        renamed: bool,
+    },
 }
 
 /// A task to write: local short ID for an update, `None` for an insert.
@@ -616,17 +649,28 @@ fn decide_projects(
     let mut project_ids: HashMap<ProjectId, ProjectId> = HashMap::new();
     let mut planned_projects = Vec::new();
     let mut matched: HashSet<ProjectId> = HashSet::new();
-    for (incoming, _) in incoming_projects {
-        let local = projects
-            .iter()
-            .position(|p| p.id == incoming.id)
-            .or_else(|| {
-                projects.iter().position(|p| {
-                    !incoming.is_deleted()
-                        && !p.is_deleted()
-                        && p.name.as_str().eq_ignore_ascii_case(incoming.name.as_str())
-                })
-            });
+    // Every ID match first, so a name match can't claim a row that another
+    // file project is (the same row under its new name).
+    let mut locals: Vec<Option<usize>> = incoming_projects
+        .iter()
+        .map(|(incoming, _)| projects.iter().position(|p| p.id == incoming.id))
+        .collect();
+    let mut claimed: HashSet<ProjectId> =
+        locals.iter().flatten().map(|&k| projects[k].id).collect();
+    for (n, (incoming, _)) in incoming_projects.iter().enumerate() {
+        if locals[n].is_some() || incoming.is_deleted() {
+            continue;
+        }
+        locals[n] = projects.iter().position(|p| {
+            !p.is_deleted()
+                && !claimed.contains(&p.id)
+                && p.name.as_str().eq_ignore_ascii_case(incoming.name.as_str())
+        });
+        if let Some(k) = locals[n] {
+            claimed.insert(projects[k].id);
+        }
+    }
+    for ((incoming, _), local) in incoming_projects.iter().zip(locals) {
         if let Some(k) = local {
             project_ids.insert(incoming.id, projects[k].id);
             matched.insert(projects[k].id);
@@ -637,7 +681,8 @@ fn decide_projects(
                 project.updated_at = incoming.updated_at;
                 project.deleted_at = incoming.deleted_at;
                 if *project != before {
-                    planned_projects.push((project.clone(), Change::Update));
+                    let renamed = project.name != before.name;
+                    planned_projects.push((project.clone(), Change::Update { renamed }));
                 }
             }
         } else {
@@ -652,7 +697,7 @@ fn decide_projects(
             if !project.is_deleted() && !matched.contains(&project.id) {
                 project.deleted_at = Some(now);
                 project.updated_at = now;
-                planned_projects.push((project.clone(), Change::Update));
+                planned_projects.push((project.clone(), Change::Update { renamed: false }));
             }
         }
     }
@@ -785,12 +830,7 @@ fn merged_problems(
 /// subtask's parent exists), then updated tasks. New tasks get short IDs in
 /// file order. Tags are created by name as needed.
 fn apply(w: &mut Writer<'_>, plan: Plan, now: Timestamp) -> Result<ImportReport> {
-    for (project, change) in &plan.projects {
-        match change {
-            Change::Insert => w.insert_project(project)?,
-            Change::Update => w.update_project(project)?,
-        }
-    }
+    write_projects(w, &plan.projects)?;
     let mut inserts = Vec::new();
     let mut updates = Vec::new();
     for planned in plan.tasks {
@@ -808,9 +848,19 @@ fn apply(w: &mut Writer<'_>, plan: Plan, now: Timestamp) -> Result<ImportReport>
             inserts.push(task);
         }
     }
-    inserts.sort_by_key(|task| task.parent.is_some());
-    for task in &inserts {
-        w.insert_task(task)?;
+    // A parent before its subtasks (deleted rows may nest deeper than one
+    // level); the file check refused loops, so every round inserts some.
+    let mut pending = inserts;
+    while !pending.is_empty() {
+        let waiting: HashSet<TaskId> = pending.iter().map(|task| task.id).collect();
+        let (ready, rest): (Vec<Task>, Vec<Task>) = pending
+            .into_iter()
+            .partition(|task| task.parent.is_none_or(|parent| !waiting.contains(&parent)));
+        let stuck = ready.is_empty();
+        for task in if stuck { &rest } else { &ready } {
+            w.insert_task(task)?;
+        }
+        pending = if stuck { Vec::new() } else { rest };
     }
     for task in &updates {
         w.update_task(task)?;
@@ -835,6 +885,36 @@ fn file_task(task: &Task, path: &str) -> FileTask {
         deleted_at: task.deleted_at,
         path: path.to_string(),
     }
+}
+
+/// Writes the projects so that no step breaks the unique live names, even
+/// when names swap or move to a row the file deletes: deletions first, then
+/// each renamed row under its own ID as a temporary name, then new rows,
+/// then the final names.
+fn write_projects(w: &mut Writer<'_>, projects: &[(Project, Change)]) -> Result<()> {
+    for (project, change) in projects {
+        if matches!(change, Change::Update { .. }) && project.is_deleted() {
+            w.update_project(project)?;
+        }
+    }
+    for (project, change) in projects {
+        if *change == (Change::Update { renamed: true }) && !project.is_deleted() {
+            let mut parked = project.clone();
+            parked.name = ProjectName::new(&project.id.to_string()).unwrap_or(parked.name);
+            w.update_project(&parked)?;
+        }
+    }
+    for (project, change) in projects {
+        if *change == Change::Insert {
+            w.insert_project(project)?;
+        }
+    }
+    for (project, change) in projects {
+        if matches!(change, Change::Update { .. }) && !project.is_deleted() {
+            w.update_project(project)?;
+        }
+    }
+    Ok(())
 }
 
 /// The model task for a checked file task.
@@ -1392,6 +1472,114 @@ mod tests {
         assert_eq!(b.undo().unwrap().as_deref(), Some("import backup.json"));
         assert_eq!(task_titles(&mut b), ["mine"]);
         assert!(project_named(&mut b, "work").is_none());
+    }
+
+    fn sid(n: u64) -> ShortId {
+        ShortId::new(n).unwrap()
+    }
+
+    /// Backups with deleted subtasks that the subtask rules no longer
+    /// cover (they don't follow their parent) restore exactly.
+    #[test]
+    fn deleted_subtasks_round_trip() {
+        use crate::parse::Change;
+        use crate::service::EditOptions;
+        // A deleted subtask left in its parent's old project.
+        let (_a, mut a) = service();
+        add(&mut a, "Parent @work");
+        add_under(&mut a, "Child", 1).unwrap();
+        a.delete(&[sid(2)], false).unwrap();
+        a.edit(sid(1), "@home", EditOptions::default()).unwrap();
+        // A deleted subtask under a task that became a subtask itself.
+        add(&mut a, "A");
+        add_under(&mut a, "C", 3).unwrap();
+        a.delete(&[sid(4)], false).unwrap();
+        add(&mut a, "B");
+        let options = EditOptions {
+            parent: Change::Set(sid(5)),
+            ..EditOptions::default()
+        };
+        a.edit(sid(3), "", options).unwrap();
+        let file = a.export(true).unwrap();
+        let (_b, mut b) = service();
+        assert_eq!(import(&mut b, &file).unwrap().added, 5);
+        assert_eq!(b.export(true).unwrap(), file);
+    }
+
+    #[test]
+    fn parent_loops_are_refused() {
+        let mut file = sample();
+        file.tasks[0].parent_id = Some(id(11));
+        file.tasks[0].deleted_at = Some(AT.to_string());
+        file.tasks[1].deleted_at = Some(AT.to_string());
+        let found = problems(&file);
+        assert!(
+            found.contains(&"tasks[0].parent_id: its parents loop back to it".to_string()),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn project_renames_never_clash() {
+        let (_b, mut b) = service();
+        add(&mut b, "x @alpha");
+        add(&mut b, "y @beta");
+        add(&mut b, "z @gamma");
+        let mut file = b.export(true).unwrap();
+        let named = |file: &mut ExportFile, from: &str, to: &str| {
+            let p = file.projects.iter_mut().find(|p| p.name == from).unwrap();
+            p.name = to.to_string();
+            p.updated_at = LATER.to_string();
+        };
+        // Swap two names.
+        named(&mut file, "alpha", "beta-new");
+        named(&mut file, "beta", "alpha");
+        named(&mut file, "beta-new", "beta");
+        // Delete gamma and give its name to... nobody yet: a later rename.
+        let gamma = file
+            .projects
+            .iter_mut()
+            .find(|p| p.name == "gamma")
+            .unwrap();
+        gamma.deleted_at = Some(LATER.to_string());
+        gamma.updated_at = LATER.to_string();
+        let z = file.tasks.iter_mut().find(|t| t.title == "z").unwrap();
+        z.deleted_at = Some(LATER.to_string());
+        z.updated_at = LATER.to_string();
+        named(&mut file, "alpha", "gamma");
+        for mode in [ImportMode::Merge, ImportMode::Replace] {
+            let (_c, mut c) = service();
+            import(&mut c, &b.export(true).unwrap()).unwrap();
+            c.import(&file, mode, "backup.json").unwrap();
+            assert!(project_named(&mut c, "beta").is_some(), "{mode:?}");
+            assert!(project_named(&mut c, "gamma").is_some(), "{mode:?}");
+            assert!(project_named(&mut c, "alpha").is_none(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn id_matches_come_before_name_matches() {
+        let (_b, mut b) = service();
+        add(&mut b, "x @work");
+        let work = project_named(&mut b, "work").unwrap();
+        let mut file = b.export(false).unwrap();
+        // The file renamed this project to "office" and made a new "Work",
+        // listed first.
+        file.projects[0].name = "office".to_string();
+        file.projects[0].updated_at = LATER.to_string();
+        let mut new_work = project(77, "Work");
+        new_work.created_at = EARLIER.to_string();
+        file.projects.insert(0, new_work);
+        let mut y = task(78, "y");
+        y.project_id = Some(id(77));
+        file.tasks.push(y);
+        import(&mut b, &file).unwrap();
+        let office = project_named(&mut b, "office").unwrap();
+        assert_eq!(office.id, work.id);
+        let new = project_named(&mut b, "Work").unwrap();
+        assert_eq!(new.id.to_string(), id(77));
+        let y = by_short_id(&mut b, 2).unwrap();
+        assert_eq!(y.project.unwrap().id, new.id);
     }
 
     // ---- replacing ------------------------------------------------------

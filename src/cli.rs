@@ -5,6 +5,7 @@ mod args;
 mod commands;
 mod config_commands;
 mod editor;
+mod files;
 mod format;
 mod output;
 mod table;

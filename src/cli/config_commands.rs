@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::args::ConfigAction;
 use super::commands::print;
+use super::files::through_links;
 use crate::config::{self, ConfigPath, DEFAULT_TEXT};
 use crate::error::{Error, Result};
 
@@ -97,23 +98,6 @@ fn init(config: &ConfigPath, force: bool) -> Result<PathBuf> {
             source: err.error,
         }),
     }
-}
-
-/// Where the chain of symlinks at `file` ends (`file` itself when it isn't a
-/// link), even if that file doesn't exist yet. Stops after 40 links, as the
-/// kernel does, so a loop can't hang.
-fn through_links(file: &Path) -> PathBuf {
-    let mut path = file.to_path_buf();
-    for _ in 0..40 {
-        let Ok(target) = std::fs::read_link(&path) else {
-            break;
-        };
-        path = match path.parent() {
-            Some(dir) => dir.join(target),
-            None => target,
-        };
-    }
-    path
 }
 
 /// `config ok: <path>`, or that there is no file and the defaults apply.
