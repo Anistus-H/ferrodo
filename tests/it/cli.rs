@@ -126,6 +126,37 @@ fn quiet_never_hides_errors() {
 }
 
 #[test]
+fn errors_are_colored_on_always() {
+    // A config error happens before the database is opened: the labels are
+    // colored all the same.
+    let home = Home::new();
+    let config = home.config("[general\n");
+    let err = home
+        .fdo()
+        .args(["--color", "always", "--config"])
+        .arg(&config)
+        .arg("list")
+        .assert()
+        .code(1)
+        .get_output()
+        .stderr
+        .clone();
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.starts_with("\x1b[1;31merror:\x1b[0m "), "{err}");
+    assert!(err.contains("\x1b[36mhint:\x1b[0m "), "{err}");
+}
+
+#[test]
+fn piped_errors_have_no_color() {
+    let home = Home::new();
+    home.fdo()
+        .args(["--color", "auto", "done", "99"])
+        .assert()
+        .code(3)
+        .stderr("error: task 99 not found\n");
+}
+
+#[test]
 fn piped_listings_have_no_color() {
     let home = Home::new();
     home.fdo()

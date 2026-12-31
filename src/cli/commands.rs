@@ -13,6 +13,7 @@ use super::editor::{Draft, NoteEditor};
 use super::files::through_links;
 use super::format;
 use super::output::{self, Layout};
+use super::style;
 use crate::error::{Error, Result};
 use crate::exchange::{ProjectJson, TagJson, TaskJson, read_export};
 use crate::model::ShortId;
@@ -166,6 +167,10 @@ pub(crate) fn execute(
     if output.quiet {
         return Ok(());
     }
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| style::verb(line, output.color))
+        .collect();
     print(out, &lines, SAVED)
 }
 
@@ -1369,6 +1374,31 @@ mod tests {
         let (result, out, _) = run_full(&mut s, &["list"], true, Some(80));
         result.unwrap();
         assert_eq!(out.lines().last(), Some("\x1b[2m1 task\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn show_is_colored() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let (result, out, _) = run_full(&mut s, &["show", "2"], true, None);
+        result.unwrap();
+        assert!(out.starts_with("\x1b[1m2  Write tests\x1b[0m\n"), "{out}");
+        assert!(out.contains("    \x1b[2mStatus\x1b[0m     open"), "{out}");
+        assert!(
+            out.contains("\x1b[2mProject\x1b[0m    \x1b[34mwork\x1b[0m"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn messages_color_their_verb() {
+        let (_tmp, mut s) = service();
+        let (result, out, _) = run_full(&mut s, &["add", "Buy milk"], true, None);
+        result.unwrap();
+        assert_eq!(out, "\x1b[32madded\x1b[0m 1: Buy milk\n");
+        let (result, out, _) = run_full(&mut s, &["add", "Buy milk"], false, None);
+        result.unwrap();
+        assert_eq!(out, "added 2: Buy milk\n");
     }
 
     #[test]

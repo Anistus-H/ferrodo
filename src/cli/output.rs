@@ -432,20 +432,29 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, output: &Output) -> Vec<S
     let (tz, format) = (&output.tz, output.date_format.as_str());
     let task = &detail.task;
     let done = task.status.is_done();
-    let mut lines = vec![format!("{}  {}", task.short_id.get(), task.title)];
-    field(&mut lines, "Status", if done { "done" } else { "open" });
+    let color = output.color;
+    let title = format!("{}  {}", task.short_id.get(), task.title);
+    let mut lines = vec![style::paint(&title, Role::Title, color)];
+    field(
+        &mut lines,
+        color,
+        "Status",
+        if done { "done" } else { "open" },
+    );
     if let Some(project) = &task.project {
-        field(&mut lines, "Project", project.name.as_str());
+        let name = style::paint(project.name.as_str(), Role::Project, color);
+        field(&mut lines, color, "Project", &name);
     }
     if let Some(parent) = &detail.parent {
         field(
             &mut lines,
+            color,
             "Parent",
             &format!("{} {}", parent.short_id.get(), parent.title),
         );
     }
     if !task.tags.is_empty() {
-        field(&mut lines, "Tags", &format::tags(&task.tags));
+        field(&mut lines, color, "Tags", &format::tags(&task.tags));
     }
     if let Some(priority) = task.priority {
         let name = match priority {
@@ -453,15 +462,25 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, output: &Output) -> Vec<S
             Priority::Med => "med",
             Priority::Low => "low",
         };
-        field(&mut lines, "Priority", name);
+        field(&mut lines, color, "Priority", name);
     }
     if let Some(due) = task.schedule.due() {
-        field(&mut lines, "Due", &due_in_detail(due, today, done, format));
+        field(
+            &mut lines,
+            color,
+            "Due",
+            &due_in_detail(due, today, done, format),
+        );
     }
     if let Some(recurrence) = task.schedule.recurrence() {
         let from = format::date(recurrence.anchor, today, format);
         let words = repeat_words(recurrence.rule);
-        field(&mut lines, "Repeats", &format!("{words}, from {from}"));
+        field(
+            &mut lines,
+            color,
+            "Repeats",
+            &format!("{words}, from {from}"),
+        );
     }
     if !detail.subtasks.is_empty() {
         let finished = detail
@@ -470,7 +489,7 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, output: &Output) -> Vec<S
             .filter(|s| s.status.is_done())
             .count();
         let summary = format!("{finished}/{} done", detail.subtasks.len());
-        field(&mut lines, "Subtasks", &summary);
+        field(&mut lines, color, "Subtasks", &summary);
         for sub in &detail.subtasks {
             let mark = if sub.status.is_done() { "[x]" } else { "[ ]" };
             let due = sub
@@ -487,11 +506,12 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, output: &Output) -> Vec<S
     }
     field(
         &mut lines,
+        color,
         "Created",
         &time(task.created_at, today, tz, format),
     );
     if let Some(at) = task.status.completed_at() {
-        field(&mut lines, "Completed", &time(at, today, tz, format));
+        field(&mut lines, color, "Completed", &time(at, today, tz, format));
     }
     if let Some(notes) = &task.notes {
         lines.push(String::new());
@@ -501,9 +521,11 @@ pub(crate) fn detail(detail: &TaskDetail, today: Date, output: &Output) -> Vec<S
     lines
 }
 
-/// One `fdo show` field: `    Status     open`.
-fn field(lines: &mut Vec<String>, label: &str, value: &str) {
-    lines.push(format!("    {label:<10} {value}"));
+/// One `fdo show` field: `    Status     open`, the label dim.
+fn field(lines: &mut Vec<String>, color: bool, label: &str, value: &str) {
+    let pad = " ".repeat(10usize.saturating_sub(label.len()));
+    let label = style::paint(label, Role::Label, color);
+    lines.push(format!("    {label}{pad} {value}"));
 }
 
 /// `Oct 04 (5 days overdue)`, `(today)`, `(tomorrow)`, `(in 3 days)`; just
