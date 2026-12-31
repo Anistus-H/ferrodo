@@ -126,16 +126,10 @@ pub(crate) fn execute(
         Command::Tags { json } => return tags(service, json, output, out, err),
         Command::Project {
             action: NameAction::Rename { old, new },
-        } => {
-            let report = service.rename_project(sigil(&old, '@'), sigil(&new, '@'))?;
-            vec![output::renamed("project", &report)]
-        }
+        } => vec![rename(service, Renamed::Project, &old, &new)?],
         Command::Tag {
             action: NameAction::Rename { old, new },
-        } => {
-            let report = service.rename_tag(sigil(&old, '+'), sigil(&new, '+'))?;
-            vec![output::renamed("tag", &report)]
-        }
+        } => vec![rename(service, Renamed::Tag, &old, &new)?],
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
         Command::Export {
             output: file,
@@ -144,12 +138,36 @@ pub(crate) fn execute(
         Command::Import { file, replace, yes } => {
             return import(service, &file, replace, yes, output, out);
         }
-        Command::Config { .. } => unreachable!("run before the config is loaded"),
+        Command::Config { .. } | Command::Completions { .. } => {
+            unreachable!("run before the config is loaded")
+        }
     };
     if output.quiet {
         return Ok(());
     }
     print(out, &lines, SAVED)
+}
+
+/// What `fdo project rename` / `fdo tag rename` renames.
+#[derive(Clone, Copy)]
+enum Renamed {
+    Project,
+    Tag,
+}
+
+/// `fdo project rename` and `fdo tag rename`; a leading `@` / `+` is
+/// dropped from both names.
+fn rename(service: &mut TaskService, kind: Renamed, old: &str, new: &str) -> Result<String> {
+    Ok(match kind {
+        Renamed::Project => {
+            let report = service.rename_project(sigil(old, '@'), sigil(new, '@'))?;
+            output::renamed("project", &report)
+        }
+        Renamed::Tag => {
+            let report = service.rename_tag(sigil(old, '+'), sigil(new, '+'))?;
+            output::renamed("tag", &report)
+        }
+    })
 }
 
 /// `fdo list` and its shortcuts: a table, or JSON with `json`.
