@@ -53,6 +53,15 @@ pub(crate) enum ColorChoice {
     Never,
 }
 
+/// The shells `fdo completions` writes a script for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ShellArg {
+    Bash,
+    Zsh,
+    Fish,
+    Elvish,
+}
+
 /// `--view` of `fdo list`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ViewArg {
@@ -281,6 +290,16 @@ pub(crate) enum Command {
         #[arg(long, requires = "replace")]
         yes: bool,
     },
+
+    /// Print a shell completion script, e.g. fdo completions bash >
+    /// ~/.local/share/bash-completion/completions/fdo
+    Completions {
+        #[arg(value_enum, value_name = "SHELL")]
+        shell: ShellArg,
+    },
+
+    /// Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1
+    Man,
 
     /// Show, create or check the config file
     Config {

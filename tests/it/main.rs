@@ -5,5 +5,6 @@
 
 mod cli;
 mod config;
+mod docs;
 mod exchange;
 mod support;

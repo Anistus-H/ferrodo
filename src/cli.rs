@@ -4,6 +4,7 @@
 mod args;
 mod commands;
 mod config_commands;
+mod docs;
 mod editor;
 mod files;
 mod format;
@@ -44,6 +45,15 @@ pub fn main() -> Result<()> {
             hint: Some("see 'fdo --help'"),
         });
     };
+    // These two need no database or config, so they work anywhere.
+    let docs = match &command {
+        Command::Completions { shell } => Some(docs::completions(*shell)),
+        Command::Man => Some(docs::man_page()),
+        _ => None,
+    };
+    if let Some(text) = docs {
+        return commands::print(&mut io::stdout().lock(), &[text], "cannot write the output");
+    }
     let config_path = config::config_path(
         cli.config,
         std::env::var_os(CONFIG_VAR),
