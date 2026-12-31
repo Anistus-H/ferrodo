@@ -255,6 +255,33 @@ pub(crate) enum Command {
     /// Undo the last change
     Undo,
 
+    /// Write every task and project as JSON, e.g. for a backup
+    Export {
+        /// Write to this file instead of stdout (replacing it)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+
+        /// Include deleted tasks and projects
+        #[arg(long)]
+        include_deleted: bool,
+    },
+
+    /// Read an export file into the list (newer edits win), or replace the
+    /// list with it (--replace --yes)
+    Import {
+        /// The export file; - reads stdin
+        #[arg(value_name = "FILE")]
+        file: String,
+
+        /// Make the list exactly the file: everything else is deleted
+        #[arg(long)]
+        replace: bool,
+
+        /// Confirm --replace
+        #[arg(long, requires = "replace")]
+        yes: bool,
+    },
+
     /// Show, create or check the config file
     Config {
         #[command(subcommand)]

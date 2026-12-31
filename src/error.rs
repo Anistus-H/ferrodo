@@ -101,6 +101,18 @@ pub enum Error {
         hint: String,
     },
 
+    /// An export file can't be imported: its problems (`tasks[3].due: …`),
+    /// or the rules the merged list would break. Nothing was written.
+    #[error("{}", import_problems(file, problems))]
+    Import {
+        /// The file as named (`backup.json`, or `stdin`).
+        file: String,
+        /// Every problem, in file order (at least one).
+        problems: Vec<String>,
+        /// What to do: `nothing was imported`, or `upgrade fdo`.
+        hint: &'static str,
+    },
+
     /// `fdo config init` has nowhere to write: no `--config`, no
     /// `FERRODO_CONFIG` and no home directory.
     #[error("no config directory (HOME is not set)")]
@@ -233,6 +245,7 @@ impl Error {
             | Self::Config { .. }
             | Self::ConfigNotFound { .. }
             | Self::NoConfigDir
+            | Self::Import { .. }
             | Self::Editor { .. }
             | Self::BadRow { .. } => 1,
             Self::InvalidToken { .. }
@@ -253,7 +266,7 @@ impl Error {
             Self::InvalidEnv { expected, .. } | Self::InvalidToken { expected, .. } => {
                 Some(expected)
             }
-            Self::Refused { hint, .. } => Some(hint),
+            Self::Refused { hint, .. } | Self::Import { hint, .. } => Some(hint),
             Self::NotAllowed { hint, .. } => *hint,
             Self::Editor { hint, .. } => hint.as_deref(),
             Self::MultipleTokens { .. } => Some("keep only one"),
@@ -311,6 +324,21 @@ impl Error {
         }
         text
     }
+}
+
+/// Import problems as `<file>: <problem>`, each after the first on its own
+/// `error:` line; at most 20, then how many more there are.
+fn import_problems(file: &str, problems: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let mut lines: Vec<String> = problems
+        .iter()
+        .take(SHOWN)
+        .map(|problem| format!("{file}: {problem}"))
+        .collect();
+    if problems.len() > SHOWN {
+        lines.push(format!("{file}: … and {} more", problems.len() - SHOWN));
+    }
+    lines.join("\nerror: ")
 }
 
 /// Config problems as `<path>:<line>:<col>: <problem>`: the first one, or
@@ -595,6 +623,34 @@ mod tests {
         assert_eq!(database_error().hint(), None);
         assert_eq!(Error::EmptyTitle.hint(), None);
         assert_eq!(Error::TaskNotFound { id: 1 }.hint(), None);
+    }
+
+    #[test]
+    fn import_errors_list_problems() {
+        let import = |n: usize| Error::Import {
+            file: "b.json".to_string(),
+            problems: (1..=n).map(|i| format!("tasks[{i}].due: bad")).collect(),
+            hint: "nothing was imported",
+        };
+        assert_eq!(import(1).exit_code(), 1);
+        assert_eq!(
+            import(3).report(),
+            "error: b.json: tasks[1].due: bad\n\
+             error: b.json: tasks[2].due: bad\n\
+             error: b.json: tasks[3].due: bad\n\
+             hint: nothing was imported"
+        );
+        let many = import(25).report();
+        assert_eq!(many.matches("error: ").count(), 21, "{many}");
+        assert!(
+            many.contains("error: b.json: tasks[20].due: bad\n"),
+            "{many}"
+        );
+        assert!(!many.contains("tasks[21]"), "{many}");
+        assert!(
+            many.ends_with("error: b.json: … and 5 more\nhint: nothing was imported"),
+            "{many}"
+        );
     }
 
     #[test]

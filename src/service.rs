@@ -19,12 +19,15 @@ use crate::store::{Operation, Store, Writer};
 mod complete;
 mod delete;
 mod edit;
+mod export;
+mod import;
 mod rename;
 mod views;
 
 pub use complete::{CompleteReport, NextInstance, ReopenReport};
 pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
+pub use import::{ImportMode, ImportReport};
 pub use rename::{RenameOutcome, RenameReport};
 pub use views::{TaskDetail, View, ViewRow};
 

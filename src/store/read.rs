@@ -68,8 +68,21 @@ impl Reader<'_> {
         self.load("WHERE t.deleted_at IS NULL", "", &[])
     }
 
-    /// A project by ID, live or deleted. (Tests only for now; export with
-    /// `--include-deleted` will need it.)
+    /// Every project, deleted ones included, oldest first.
+    pub(crate) fn all_projects(&self) -> Result<Vec<Project>> {
+        let sql = format!("{PROJECT_SELECT} ORDER BY created_at, id");
+        let mut stmt = self.conn.prepare(&sql).map_err(read_error)?;
+        let rows = stmt.query_map([], RawNamed::from_row).map_err(read_error)?;
+        rows.map(|row| row.map_err(read_error).and_then(RawNamed::project))
+            .collect()
+    }
+
+    /// Every task, deleted ones included, oldest first.
+    pub(crate) fn all_tasks(&self) -> Result<Vec<Task>> {
+        self.load("", "ORDER BY t.created_at, t.id", &[])
+    }
+
+    /// A project by ID, live or deleted (tests only).
     #[cfg(test)]
     pub(crate) fn project(&self, id: crate::model::ProjectId) -> Result<Option<Project>> {
         let sql = format!("{PROJECT_SELECT} WHERE id = ?1");

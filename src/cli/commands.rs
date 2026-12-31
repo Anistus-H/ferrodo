@@ -4,18 +4,20 @@
 //! them in-process against a temporary database and a fixed clock.
 
 use std::io::Write;
+use std::path::Path;
 
 use jiff::tz::TimeZone;
 
 use super::args::{Command, NameAction, ViewArg};
 use super::editor::{Draft, NoteEditor};
+use super::files::through_links;
 use super::format;
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
-use crate::exchange::{ProjectJson, TagJson, TaskJson};
+use crate::exchange::{ProjectJson, TagJson, TaskJson, read_export};
 use crate::model::ShortId;
 use crate::parse::{Change, parse_edit, parse_quick_add, parse_title};
-use crate::service::{AddOptions, EditOptions, TaskService, View};
+use crate::service::{AddOptions, EditOptions, ImportMode, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
 #[derive(Debug, Clone)]
@@ -80,17 +82,7 @@ pub(crate) fn execute(
                 err,
             )?]
         }
-        Command::Note { id } => {
-            let request = EditRequest {
-                id,
-                modifiers: Vec::new(),
-                title: None,
-                note: None,
-                edit_note: true,
-                parent: Change::Keep,
-            };
-            vec![edit(service, request, editor, err)?]
-        }
+        Command::Note { id } => vec![edit(service, EditRequest::notes(id), editor, err)?],
         Command::Edit {
             id,
             modifiers,
@@ -100,18 +92,22 @@ pub(crate) fn execute(
             parent,
             no_parent,
         } => {
-            let parent = match (parent, no_parent) {
-                (Some(parent), _) => Change::Set(parent),
-                (None, true) => Change::Clear,
-                (None, false) => Change::Keep,
-            };
             let request = EditRequest {
                 id,
                 modifiers,
                 title,
                 note,
                 edit_note,
-                parent,
+                parent: parent.map_or_else(
+                    || {
+                        if no_parent {
+                            Change::Clear
+                        } else {
+                            Change::Keep
+                        }
+                    },
+                    Change::Set,
+                ),
             };
             vec![edit(service, request, editor, err)?]
         }
@@ -141,6 +137,13 @@ pub(crate) fn execute(
             vec![output::renamed("tag", &report)]
         }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
+        Command::Export {
+            output: file,
+            include_deleted,
+        } => return export(service, file.as_deref(), include_deleted, output, out),
+        Command::Import { file, replace, yes } => {
+            return import(service, &file, replace, yes, output, out);
+        }
         Command::Config { .. } => unreachable!("run before the config is loaded"),
     };
     if output.quiet {
@@ -246,6 +249,20 @@ struct EditRequest {
     note: Option<String>,
     edit_note: bool,
     parent: Change<ShortId>,
+}
+
+impl EditRequest {
+    /// `fdo note`: only the notes, in the editor.
+    fn notes(id: ShortId) -> Self {
+        Self {
+            id,
+            modifiers: Vec::new(),
+            title: None,
+            note: None,
+            edit_note: true,
+            parent: Change::Keep,
+        }
+    }
 }
 
 /// `fdo edit` and `fdo note`: one service edit, with the notes from the
@@ -403,7 +420,79 @@ pub(super) fn print(out: &mut impl Write, lines: &[String], context: &str) -> Re
     }
 }
 
+/// `fdo export`: the JSON on `out`, or written to `file` with a message.
+fn export(
+    service: &mut TaskService,
+    file: Option<&Path>,
+    include_deleted: bool,
+    output: &Output,
+    out: &mut impl Write,
+) -> Result<()> {
+    let export = service.export(include_deleted)?;
+    let Some(file) = file else {
+        return print_json(out, &export);
+    };
+    write_file(file, &json_text(&export)?)?;
+    if output.quiet {
+        return Ok(());
+    }
+    print(
+        out,
+        &[output::exported(&export, file)],
+        "cannot write the output",
+    )
+}
+
+/// `fdo import`: reads `file` (`-` for stdin), imports it, prints the counts.
+/// `--replace` without `--yes` is refused before anything is read.
+fn import(
+    service: &mut TaskService,
+    file: &str,
+    replace: bool,
+    yes: bool,
+    output: &Output,
+    out: &mut impl Write,
+) -> Result<()> {
+    if replace && !yes {
+        return Err(Error::Refused {
+            reason: "--replace deletes every task that isn't in the file".to_string(),
+            hint: "add --yes to go ahead",
+        });
+    }
+    let (name, text) = if file == "-" {
+        let mut text = String::new();
+        let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+        ("stdin", read.map(|_| text))
+    } else {
+        (file, std::fs::read_to_string(file))
+    };
+    let text = text.map_err(|source| Error::Io {
+        context: format!("cannot read {name}"),
+        source,
+    })?;
+    let export = read_export(&text).map_err(|(problem, hint)| Error::Import {
+        file: name.to_string(),
+        problems: vec![problem],
+        hint,
+    })?;
+    let mode = if replace {
+        ImportMode::Replace
+    } else {
+        ImportMode::Merge
+    };
+    let report = service.import(&export, mode, name)?;
+    if output.quiet {
+        return Ok(());
+    }
+    print(out, &[output::imported(&report, mode)], SAVED)
+}
+
 /// Writes `value` as pretty-printed JSON and a newline, like [`print`].
+fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
+    print(out, &[json_text(value)?], "cannot write the output")
+}
+
+/// `value` as pretty-printed JSON.
 ///
 /// Control and invisible formatting characters that serde leaves raw (DEL,
 /// C1 controls, bidi overrides, zero-width characters) are written as
@@ -412,13 +501,12 @@ pub(super) fn print(out: &mut impl Write, lines: &[String], context: &str) -> Re
 /// are all in the Basic Multilingual Plane and can only occur inside strings,
 /// and serde already escapes newline and tab there, so a raw newline is
 /// layout.
-fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
-    const CONTEXT: &str = "cannot write the output";
+fn json_text(value: &impl serde::Serialize) -> Result<String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| Error::Io {
-        context: CONTEXT.to_string(),
+        context: "cannot write the output".to_string(),
         source: std::io::Error::other(e),
     })?;
-    let text = text
+    Ok(text
         .chars()
         .map(|c| {
             if format::is_hidden(c) {
@@ -427,8 +515,30 @@ fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()>
                 c.to_string()
             }
         })
-        .collect::<String>();
-    print(out, &[text], CONTEXT)
+        .collect())
+}
+
+/// Writes `text` and a newline to `file`, replacing it: through a temporary
+/// file (only the user can read it) in the same directory, synced and then
+/// renamed, so a crash never leaves half a backup. When `file` is a symlink
+/// (a backup kept in a synced folder), the file it points to is written and
+/// the link kept.
+fn write_file(file: &Path, text: &str) -> Result<()> {
+    let target = through_links(file);
+    let dir = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let io = |source| Error::Io {
+        context: format!("cannot write {}", file.display()),
+        source,
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+    writeln!(temp, "{text}")
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(io)?;
+    temp.persist(&target).map_err(|err| io(err.error))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -609,6 +719,43 @@ mod tests {
         );
         assert_eq!(out, "");
         assert_eq!(by_short_id(&mut s, 1), None);
+    }
+
+    #[test]
+    fn import_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.json");
+        let file = file.to_str().unwrap();
+        let (_a, mut a) = service();
+        ok(&mut a, &["add", "one", "@work"]);
+        ok(&mut a, &["add", "two"]);
+        ok(&mut a, &["-q", "export", "-o", file]);
+        let (_b, mut b) = service();
+        assert_eq!(
+            ok(&mut b, &["import", file]),
+            "imported: 2 added, 0 updated, 0 unchanged\n"
+        );
+        ok(&mut b, &["add", "extra"]);
+        assert_eq!(
+            ok(&mut b, &["import", file, "--replace", "--yes"]),
+            "imported: 0 added, 0 updated, 2 unchanged, 1 deleted\n"
+        );
+        assert_eq!(ok(&mut b, &["-q", "import", file]), "");
+    }
+
+    #[test]
+    fn replace_needs_yes() {
+        let (_tmp, mut s) = service();
+        // Refused before the file is even read.
+        let (result, out) = run(&mut s, &["import", "/nonexistent/a.json", "--replace"]);
+        let err = result.unwrap_err();
+        assert_eq!(err.exit_code(), 4);
+        assert_eq!(
+            err.report(),
+            "error: --replace deletes every task that isn't in the file\nhint: add --yes to go ahead"
+        );
+        assert_eq!(out, "");
+        assert!(!parses(&["import", "a.json", "--yes"]));
     }
 
     #[test]
