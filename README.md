@@ -250,8 +250,8 @@ Everything is in one SQLite database, `~/.local/share/ferrodo/ferrodo.db` (or un
 
 ## Status
 
-0.1.0 is the first release, with the full command line. A full-screen terminal UI is planned for
-0.2.0. See the [changelog](CHANGELOG.md).
+The command line is complete. A full-screen terminal UI is planned for 0.2.0. See the
+[changelog](CHANGELOG.md) for what each release changed.
 
 ## Contributing
 
