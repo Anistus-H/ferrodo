@@ -132,3 +132,20 @@ fn man_page_renders_without_warnings() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
+
+#[test]
+fn outputs_end_with_one_newline() {
+    let home = Home::new();
+    for args in [&["man"][..], &["completions", "bash"]] {
+        let out = home
+            .fdo()
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        assert!(out.ends_with(b"\n"), "{args:?}");
+        assert!(!out.ends_with(b"\n\n"), "{args:?}");
+    }
+}

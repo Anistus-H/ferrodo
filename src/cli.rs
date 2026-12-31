@@ -46,6 +46,8 @@ pub fn main() -> Result<()> {
         _ => None,
     };
     if let Some(text) = docs {
+        // `print` ends the output with a newline of its own.
+        let text = text.trim_end_matches('\n').to_string();
         return commands::print(&mut io::stdout().lock(), &[text], "cannot write the output");
     }
     let config_path = config::config_path(
