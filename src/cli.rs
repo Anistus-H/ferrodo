@@ -9,6 +9,7 @@ mod editor;
 mod files;
 mod format;
 mod output;
+mod style;
 mod table;
 
 use std::ffi::OsString;

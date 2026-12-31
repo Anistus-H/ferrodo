@@ -1304,6 +1304,36 @@ mod tests {
     }
 
     #[test]
+    fn priorities_projects_and_tags_are_colored() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        ok(&mut s, &["add", "Call mum p:m"]);
+        ok(&mut s, &["add", "Water plants p:l"]);
+        let (result, out, _) = run_full(&mut s, &["list"], true, None);
+        result.unwrap();
+        assert!(out.contains("\x1b[31m!!!\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[34mwork\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[35m+backend\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[33m!!\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2m!\x1b[0m"), "{out}");
+    }
+
+    #[test]
+    fn only_the_done_view_strikes() {
+        let (_tmp, mut s) = service();
+        ok(&mut s, &["add", "Buy milk @home"]);
+        ok(&mut s, &["done", "1"]);
+        let (result, out, _) = run_full(&mut s, &["list", "--view", "done"], true, None);
+        result.unwrap();
+        assert!(out.contains("\x1b[2;9mBuy milk\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2m1\x1b[0m"), "{out}");
+        assert!(out.contains("\x1b[2mhome\x1b[0m"), "{out}");
+        let (result, out, _) = run_full(&mut s, &["list", "is:all"], true, None);
+        result.unwrap();
+        assert!(!out.contains("9m"), "{out}");
+    }
+
+    #[test]
     fn color_on() {
         let (_tmp, mut s) = service();
         work_week(&mut s);

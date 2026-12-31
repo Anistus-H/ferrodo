@@ -2,9 +2,9 @@
 source: src/cli/commands.rs
 expression: out
 ---
- ID  PRI  DUE     TITLE               PROJECT  TAGS
-  1  !!!  [31mOct 04[0m  Fix login bug       work     +backend
-  2       [33mtoday[0m   Write tests (1/2)   work
+ [1mID  PRI  DUE     TITLE               PROJECT  TAGS[0m
+  1  [31m!!![0m  [31mOct 04[0m  Fix login bug       [34mwork[0m     [35m+backend[0m
+  2       [33mtoday[0m   Write tests (1/2)   [34mwork[0m
   3               ├ [x] unit
   4       Oct 15  └ [ ] integration
   6               [2m(Plan trip) (0/1)[0m

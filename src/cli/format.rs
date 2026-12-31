@@ -7,21 +7,21 @@ use jiff::civil::Date;
 use jiff::fmt::strtime;
 use unicode_width::UnicodeWidthStr;
 
-use super::table::Paint;
+use super::style::Role;
 use crate::config::DEFAULT_DATE_FORMAT;
 use crate::model::{Priority, TagName};
 
 /// A due date as listed: `today` (yellow), `tomorrow`, else the date in
 /// `format` (see [`date`]); red when overdue.
-pub(crate) fn due(date: Date, today: Date, format: &str) -> (String, Paint) {
+pub(crate) fn due(date: Date, today: Date, format: &str) -> (String, Role) {
     if date == today {
-        ("today".to_string(), Paint::Yellow)
+        ("today".to_string(), Role::DueToday)
     } else if date < today {
-        (self::date(date, today, format), Paint::Red)
+        (self::date(date, today, format), Role::Overdue)
     } else if today.tomorrow().is_ok_and(|tomorrow| date == tomorrow) {
-        ("tomorrow".to_string(), Paint::Plain)
+        ("tomorrow".to_string(), Role::Plain)
     } else {
-        (self::date(date, today, format), Paint::Plain)
+        (self::date(date, today, format), Role::Plain)
     }
 }
 
@@ -154,12 +154,15 @@ mod tests {
     fn due_words() {
         let today = d(TODAY);
         let due = |s| due(d(s), today, "%b %d");
-        assert_eq!(due("2026-10-09"), ("today".to_string(), Paint::Yellow));
-        assert_eq!(due("2026-10-10"), ("tomorrow".to_string(), Paint::Plain));
-        assert_eq!(due("2026-10-08"), ("Oct 08".to_string(), Paint::Red));
-        assert_eq!(due("2025-12-31"), ("Dec 31 2025".to_string(), Paint::Red));
-        assert_eq!(due("2026-10-20"), ("Oct 20".to_string(), Paint::Plain));
-        assert_eq!(due("2027-01-05"), ("Jan 05 2027".to_string(), Paint::Plain));
+        assert_eq!(due("2026-10-09"), ("today".to_string(), Role::DueToday));
+        assert_eq!(due("2026-10-10"), ("tomorrow".to_string(), Role::Plain));
+        assert_eq!(due("2026-10-08"), ("Oct 08".to_string(), Role::Overdue));
+        assert_eq!(
+            due("2025-12-31"),
+            ("Dec 31 2025".to_string(), Role::Overdue)
+        );
+        assert_eq!(due("2026-10-20"), ("Oct 20".to_string(), Role::Plain));
+        assert_eq!(due("2027-01-05"), ("Jan 05 2027".to_string(), Role::Plain));
     }
 
     #[test]
@@ -176,7 +179,7 @@ mod tests {
         assert_eq!(date(d("2027-10-04"), today, "%%Y %d"), "%Y 04 2027");
         assert_eq!(
             due(d("2026-10-20"), today, "%d/%m"),
-            ("20/10".to_string(), Paint::Plain)
+            ("20/10".to_string(), Role::Plain)
         );
         assert_eq!(done_on(d("2026-10-01"), today, "%d/%m"), "01/10");
     }

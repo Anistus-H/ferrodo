@@ -6,7 +6,8 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use super::format;
-use super::table::{Cell, Line, Paint, Table};
+use super::style::Role;
+use super::table::{Cell, Line, Table};
 use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
 use crate::service::{
     CompleteReport, DeleteReport, EditReport, RenameOutcome, RenameReport, ReopenReport,
@@ -218,7 +219,10 @@ pub(crate) fn listing(
     let cells = |task: &Task, title: Cell, top: bool| {
         let mut cells = vec![
             Cell::plain(task.short_id.get().to_string()),
-            Cell::plain(format::priority(task.priority)),
+            Cell::painted(
+                format::priority(task.priority),
+                priority_role(task.priority),
+            ),
         ];
         match layout {
             Layout::Due => cells.push(due_cell(task, today, &output.date_format)),
@@ -226,22 +230,22 @@ pub(crate) fn listing(
                 cells.push(due_cell(task, today, &output.date_format));
             }
             Layout::Upcoming if subtask_due => cells.push(Cell::plain("")),
-            Layout::Done => {
-                let done = task.status.completed_at().map_or(String::new(), |at| {
-                    let date = at.to_zoned_datetime(output.tz.clone()).date();
-                    format::done_on(date, today, &output.date_format)
-                });
-                cells.push(Cell::plain(done));
-            }
+            Layout::Done => cells.push(done_cell(task, today, output)),
             Layout::Upcoming => {}
         }
         cells.push(title);
         if has_project {
             let project = task.project.as_ref().filter(|_| top);
-            cells.push(Cell::plain(project.map_or("", |p| p.name.as_str())));
+            cells.push(Cell::painted(
+                project.map_or("", |p| p.name.as_str()),
+                Role::Project,
+            ));
         }
         if has_tags {
-            cells.push(Cell::plain(format::tags(&task.tags)));
+            cells.push(Cell::painted(format::tags(&task.tags), Role::Tag));
+        }
+        if layout == Layout::Done {
+            strike(&mut cells, flex);
         }
         cells
     };
@@ -279,6 +283,36 @@ pub(crate) fn listing(
     .render(output.width, output.color)
 }
 
+/// A task's DONE cell: the day it was completed.
+fn done_cell(task: &Task, today: Date, output: &Output) -> Cell {
+    Cell::plain(task.status.completed_at().map_or(String::new(), |at| {
+        let date = at.to_zoned_datetime(output.tz.clone()).date();
+        format::done_on(date, today, &output.date_format)
+    }))
+}
+
+/// A done-view row: every cell dim, the title (column `title`) also struck
+/// through.
+fn strike(cells: &mut [Cell], title: usize) {
+    for (column, cell) in cells.iter_mut().enumerate() {
+        cell.paint = if column == title {
+            Role::DoneTitle
+        } else {
+            Role::Done
+        };
+    }
+}
+
+/// How a priority marker is colored: `!!!` red, `!!` yellow, `!` dim.
+fn priority_role(priority: Option<Priority>) -> Role {
+    match priority {
+        Some(Priority::High) => Role::PriorityHigh,
+        Some(Priority::Med) => Role::PriorityMed,
+        Some(Priority::Low) => Role::PriorityLow,
+        None => Role::Plain,
+    }
+}
+
 /// A task's DUE cell: its due words, red when overdue and yellow when due
 /// today, but never colored once the task is done.
 fn due_cell(task: &Task, today: Date, format: &str) -> Cell {
@@ -308,9 +342,9 @@ fn row_title(row: &ViewRow, layout: Layout) -> Cell {
         (done, total) => format!("{title} ({done}/{total})"),
     };
     let paint = if row.context {
-        Paint::Dim
+        Role::Context
     } else {
-        Paint::Plain
+        Role::Plain
     };
     Cell::painted(title, paint)
 }

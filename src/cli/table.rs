@@ -2,24 +2,13 @@
 //! the flexible column (the title) cut to fit the terminal, optional ANSI
 //! colors, and heading lines between rows.
 
-/// How a cell is colored when color is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Paint {
-    /// No color.
-    Plain,
-    /// Overdue.
-    Red,
-    /// Due today.
-    Yellow,
-    /// Context rows.
-    Dim,
-}
+use super::style::{self, Role};
 
 /// One cell: its text and color.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cell {
     pub text: String,
-    pub paint: Paint,
+    pub paint: Role,
 }
 
 impl Cell {
@@ -27,12 +16,12 @@ impl Cell {
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
-            paint: Paint::Plain,
+            paint: Role::Plain,
         }
     }
 
     /// A colored cell.
-    pub fn painted(text: impl Into<String>, paint: Paint) -> Self {
+    pub fn painted(text: impl Into<String>, paint: Role) -> Self {
         Self {
             text: text.into(),
             paint,
@@ -98,7 +87,13 @@ impl Table {
             .iter()
             .map(|h| Cell::plain(*h))
             .collect::<Vec<_>>();
-        let mut lines = vec![self.row(&header, &widths, false)];
+        // The header is one bold span: its padding is plain text inside it.
+        let header = self.row(&header, &widths, false);
+        let header = match header.strip_prefix(' ') {
+            Some(rest) => format!(" {}", style::paint(rest, Role::Header, color)),
+            None => header,
+        };
+        let mut lines = vec![header];
         for line in &self.lines {
             lines.push(match line {
                 Line::Row(cells) => self.row(cells, &widths, color),
@@ -121,7 +116,7 @@ impl Table {
                 cell.text.clone()
             };
             let pad = " ".repeat(widths[column].saturating_sub(format::width(&text)));
-            let shown = paint(&text, cell.paint, color);
+            let shown = style::paint(&text, cell.paint, color);
             if self.right[column] {
                 line.push_str(&pad);
                 line.push_str(&shown);
@@ -132,18 +127,6 @@ impl Table {
         }
         line.trim_end().to_string()
     }
-}
-
-/// `text` wrapped in the color's ANSI codes when color is on.
-fn paint(text: &str, paint: Paint, color: bool) -> String {
-    let code = match paint {
-        _ if !color || text.is_empty() => return text.to_string(),
-        Paint::Plain => return text.to_string(),
-        Paint::Red => "31",
-        Paint::Yellow => "33",
-        Paint::Dim => "2",
-    };
-    format!("\x1b[{code}m{text}\x1b[0m")
 }
 
 #[cfg(test)]
@@ -160,6 +143,39 @@ mod tests {
                 .map(|cells| Line::Row(cells.iter().map(|&c| Cell::plain(c)).collect()))
                 .collect(),
         }
+    }
+
+    /// `line` without its ANSI color codes.
+    fn plain(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                chars.by_ref().find(|&c| c == 'm');
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn header_is_bold_with_color() {
+        let t = table(&[&["1", "Buy milk", "home"]]);
+        let lines = t.render(None, true);
+        assert_eq!(lines[0], " \x1b[1mID  TITLE     PROJECT\x1b[0m");
+        assert_eq!(t.render(None, false)[0], " ID  TITLE     PROJECT");
+    }
+
+    #[test]
+    fn colored_rows_cut_like_plain_rows() {
+        let mut t = table(&[&["1", "A rather long task title here", "work"]]);
+        if let Line::Row(cells) = &mut t.lines[0] {
+            cells[1].paint = Role::DoneTitle;
+            cells[2].paint = Role::Project;
+        }
+        let colored: Vec<String> = t.render(Some(30), true).iter().map(|l| plain(l)).collect();
+        assert_eq!(colored, t.render(Some(30), false));
     }
 
     #[test]
@@ -245,8 +261,8 @@ mod tests {
             right: vec![false, false],
             flex: 1,
             lines: vec![Line::Row(vec![
-                Cell::painted("Oct 08", Paint::Red),
-                Cell::painted("late", Paint::Dim),
+                Cell::painted("Oct 08", Role::Overdue),
+                Cell::painted("late", Role::Context),
             ])],
         };
         assert_eq!(
