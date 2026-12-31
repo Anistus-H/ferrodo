@@ -1,46 +1,53 @@
-# ferrodo
+<div align="center">
 
-A fast, local-first todo manager for the command line. Add a task in one line, list what's due,
-and keep everything in a single file on your own machine: no account, no server, no sync.
+<h1>ferrodo</h1>
 
-```console
-$ fdo add Fix login bug @work +backend p:h due:fri
-added 1: Fix login bug
-$ fdo list
- ID  PRI  DUE       TITLE              PROJECT  TAGS
-  1  !!!  Oct 16    Fix login bug      work     +backend
-  2       today     Buy milk
-  5       today     Water plants
-  3       tomorrow  Write tests (0/1)  work
-  4                 └ [ ] unit tests
-```
+<p>
+  <strong>A fast, local-first todo manager for the command line.</strong><br>
+  Add a task in one line, see what's due, and keep everything in one file on your own machine.<br>
+  No account, no server, no sync.
+</p>
 
-The command is `fdo`. It runs on Linux (x86_64 and arm64), including WSL 2.
+[![crates.io](https://img.shields.io/crates/v/ferrodo.svg)](https://crates.io/crates/ferrodo)
+[![CI](https://github.com/Anistus-H/ferrodo/actions/workflows/ci.yml/badge.svg)](https://github.com/Anistus-H/ferrodo/actions/workflows/ci.yml)
+[![License](https://img.shields.io/crates/l/ferrodo.svg)](#license)
 
-**Status:** 0.1.0 is the first release, with the full command line. A full-screen terminal UI is
-planned for 0.2.0.
+<img src="docs/demo/demo.gif" alt="ferrodo demo: adding tasks with a project, tag, priority, due date, subtask, note and repeat, then listing, showing, completing and undoing">
+
+[Install](#install) · [Quick start](#quick-start) · [Usage](#usage) · [Configuration](#configuration)
+
+</div>
+
+## Features
+
+- **One-line quick add**: `fdo add Fix login bug @work +backend p:h due:fri` sets the project,
+  tag, priority and due date in one go.
+- **Natural dates**: `today`, `tomorrow`, `fri`, `+3d`, `+2w` or `2026-10-20`.
+- **Repeating tasks and subtasks**: `every:week`, `every:mon,thu`, `--parent 3`.
+- **Views and filters**: today, upcoming, inbox, done; combine words like `@work +bug by:fri`.
+- **Undo**: `fdo undo` steps back through your changes, again and again.
+- **Backups and moving machines**: export to one JSON file, import to merge or replace.
+- **Scriptable**: `--json` on every listing.
+- **Shell completions and a man page** for bash, zsh, fish and elvish.
 
 ## Install
 
-**Installer** (no Rust needed): downloads the right prebuilt binary, checks it, and puts `fdo` in
-`~/.local/bin`:
+The command is `fdo`. It runs on Linux (x86_64 and arm64), including WSL 2.
+
+**Installer** (no Rust needed): downloads the right prebuilt binary, checks its SHA-256, and puts
+`fdo` in `~/.local/bin`.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Anistus-H/ferrodo/releases/latest/download/ferrodo-installer.sh | sh
 ```
 
-If `~/.local/bin` isn't on your `PATH` yet, the installer adds it through your shell startup files
-(`~/.profile`, `~/.bashrc`, `~/.zshrc`, and fish's `conf.d`). To skip that, run the last part as
-`| FERRODO_NO_MODIFY_PATH=1 sh`. On arm64 the prebuilt binary needs Ubuntu 22.04, Debian 12 or
-another system at least that new; on older ones, install from source.
-
-**With cargo-binstall** (downloads the same prebuilt binary):
+**With cargo-binstall** (the same prebuilt binary):
 
 ```sh
 cargo binstall ferrodo
 ```
 
-**From source** with Rust 1.89 or newer:
+**From source** (Rust 1.89 or newer):
 
 ```sh
 cargo install ferrodo --locked
@@ -49,17 +56,33 @@ cargo install ferrodo --locked
 The [release page](https://github.com/Anistus-H/ferrodo/releases/latest) also has the archives
 (with the man page and shell completions) and their SHA-256 checksums.
 
-To uninstall, delete `~/.local/bin/fdo` (or run `cargo uninstall ferrodo`). If you used the
-installer, also:
+<details>
+<summary><b>What the installer changes, and arm64 on older systems</b></summary>
 
-- delete the line `. "$HOME/.config/ferrodo/env.sh"` from `~/.profile`, `~/.bashrc` and `~/.zshrc`
-  (and `~/.bash_profile` or `~/.zshenv` if you have them), **before** deleting the files below,
-  or those shells will print an error every time they start
-- delete `~/.config/fish/conf.d/ferrodo.env.fish`
-- delete `env.sh`, `env.fish` and `ferrodo-receipt.json` from `~/.config/ferrodo/` (the folder
-  also holds your config file, if you made one)
+If `~/.local/bin` isn't on your `PATH` yet, the installer adds it through your shell startup files
+(`~/.profile`, `~/.bashrc`, `~/.zshrc`, and fish's `conf.d`). To skip that, run the last part as
+`| FERRODO_NO_MODIFY_PATH=1 sh`.
+
+On arm64 the prebuilt binary needs Ubuntu 22.04, Debian 12 or another system at least that new; on
+older ones, install from source.
+
+</details>
+
+<details>
+<summary><b>Uninstall</b></summary>
+
+Delete `~/.local/bin/fdo` (or run `cargo uninstall ferrodo`). If you used the installer, also:
+
+1. Delete the line `. "$HOME/.config/ferrodo/env.sh"` from `~/.profile`, `~/.bashrc` and
+   `~/.zshrc` (and `~/.bash_profile` or `~/.zshenv` if you have them). Do this **before** step 3,
+   or those shells will print an error every time they start.
+2. Delete `~/.config/fish/conf.d/ferrodo.env.fish`.
+3. Delete `env.sh`, `env.fish` and `ferrodo-receipt.json` from `~/.config/ferrodo/` (the folder
+   also holds your config file, if you made one).
 
 Your tasks stay in `~/.local/share/ferrodo/` until you delete that folder too.
+
+</details>
 
 ## Quick start
 
@@ -73,7 +96,9 @@ fdo undo                               # changed your mind
 
 Every task gets a short number (`1`, `2`, …) to refer to it. Numbers are never reused.
 
-## Adding tasks
+## Usage
+
+### Adding tasks
 
 `fdo add` reads a task from plain words. These words have a meaning; every other word is part of
 the title:
@@ -96,7 +121,7 @@ fdo add Plan trip --note "Check train times first"
 A repeating task without `due:` starts today (or on the first matching day). Completing it creates
 the next one.
 
-## Listing and filtering
+### Listing and filtering
 
 | Command | Shows |
 |---|---|
@@ -110,6 +135,14 @@ the next one.
 
 Every listing takes filter words; a task is listed when it matches all of them:
 
+```sh
+fdo list @work +bug by:fri
+fdo today --json                       # JSON for scripts (every listing and show have --json)
+```
+
+<details>
+<summary><b>All filter words</b></summary>
+
 | Filter | Matches |
 |---|---|
 | `login` | the title or notes contain the text (case ignored) |
@@ -120,12 +153,9 @@ Every listing takes filter words; a task is listed when it matches all of them:
 | `by:fri`, `by:week` | due on or before that day (`by:week` is `by:+7d`; overdue tasks included) |
 | `is:open`, `is:done`, `is:all` | open, done or both |
 
-```sh
-fdo list @work +bug by:fri
-fdo today --json                       # JSON for scripts (every listing and show have --json)
-```
+</details>
 
-## Changing tasks
+### Changing tasks
 
 ```sh
 fdo edit 1 p:m due:mon +urgent -old    # change fields; -tag removes a tag
@@ -144,7 +174,7 @@ fdo undo                               # undo the last change, again and again
 The editor is `general.editor` from the config file, else `$VISUAL`, else `$EDITOR`, else `nano`
 or `vi`.
 
-## Backups and moving to another machine
+### Backups and moving to another machine
 
 ```sh
 fdo export -o backup.json              # everything, as one JSON file
@@ -166,6 +196,9 @@ fdo config path                        # where the config file and the database 
 fdo config check                       # check the file; every mistake with its line and column
 ```
 
+<details>
+<summary><b>All settings and environment variables</b></summary>
+
 The settings, in `~/.config/ferrodo/config.toml`:
 
 ```toml
@@ -182,9 +215,15 @@ show_done_subtasks = true      # list done subtasks under their parent
 `--db` / `FERRODO_DB` and `--config` / `FERRODO_CONFIG` point fdo at another database or config
 file. `NO_COLOR` turns colors off.
 
+</details>
+
 ## Shell completions and the man page
 
-The release archives include them; you can also generate them:
+The release archives include both. `man fdo` covers every command, the quick-add and filter words,
+files, environment variables and exit codes.
+
+<details>
+<summary><b>Generate them yourself</b></summary>
 
 ```sh
 mkdir -p ~/.local/share/bash-completion/completions
@@ -196,8 +235,9 @@ fdo completions fish > ~/.config/fish/completions/fdo.fish
 mkdir -p ~/.local/share/man/man1 && fdo man > ~/.local/share/man/man1/fdo.1
 ```
 
-`fdo completions elvish` prints the Elvish script. `man fdo` then covers every command, the
-quick-add and filter words, files, environment variables and exit codes.
+`fdo completions elvish` prints the Elvish script.
+
+</details>
 
 ## Where your data lives
 
@@ -205,8 +245,18 @@ Everything is in one SQLite database, `~/.local/share/ferrodo/ferrodo.db` (or un
 `$XDG_DATA_HOME`). Before a newer fdo upgrades its format, it saves a copy next to it as
 `ferrodo.db.bak-v<N>`.
 
-**On WSL**, keep the database on the Linux side (the default), not under `/mnt/c/…`: SQLite's
-locking is unreliable on Windows drives, and fdo warns if it's there.
+> **On WSL**, keep the database on the Linux side (the default), not under `/mnt/c/…`: SQLite's
+> locking is unreliable on Windows drives, and fdo warns if it's there.
+
+## Status
+
+0.1.0 is the first release, with the full command line. A full-screen terminal UI is planned for
+0.2.0. See the [changelog](CHANGELOG.md).
+
+## Contributing
+
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). To report a
+security problem privately, see [SECURITY.md](SECURITY.md).
 
 ## License
 
