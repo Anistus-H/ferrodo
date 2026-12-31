@@ -122,17 +122,29 @@ mod tests {
     }
 
     #[test]
+    fn same_millisecond_rows_keep_short_id_order() {
+        // The test clock gives every task the same created_at.
+        let (_tmp, mut s) = service();
+        let titles = ["a", "b", "c", "d", "e", "f", "g"];
+        for title in titles {
+            add(&mut s, title);
+        }
+        let file = s.export(false).unwrap();
+        let exported: Vec<&str> = file.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(exported, titles);
+    }
+
+    #[test]
     fn export_order_is_stable() {
         let (_tmp, mut s) = service();
         for title in ["a @p1", "b @p2", "c @p3", "d", "e"] {
             add(&mut s, title);
         }
         let file = s.export(false).unwrap();
-        let tasks: Vec<(&str, &str)> = file
-            .tasks
-            .iter()
-            .map(|t| (t.created_at.as_str(), t.id.as_str()))
-            .collect();
+        // Tasks by creation time, then short ID (see
+        // same_millisecond_rows_keep_short_id_order); projects by creation
+        // time, then ID.
+        let tasks: Vec<&str> = file.tasks.iter().map(|t| t.created_at.as_str()).collect();
         assert!(tasks.is_sorted(), "{tasks:?}");
         let projects: Vec<(&str, &str)> = file
             .projects

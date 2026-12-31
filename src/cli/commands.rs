@@ -522,16 +522,21 @@ fn import(
             hint: "add --yes to go ahead",
         });
     }
-    let (name, text) = if file == "-" {
-        let mut text = String::new();
-        let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
-        ("stdin", read.map(|_| text))
+    let (name, bytes) = if file == "-" {
+        let mut bytes = Vec::new();
+        let read = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes);
+        ("stdin", read.map(|_| bytes))
     } else {
-        (file, std::fs::read_to_string(file))
+        (file, std::fs::read(file))
     };
-    let text = text.map_err(|source| Error::Io {
+    let bytes = bytes.map_err(|source| Error::Io {
         context: format!("cannot read {name}"),
         source,
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| Error::Import {
+        file: name.to_string(),
+        problems: vec![".: not UTF-8 text".to_string()],
+        hint: "nothing was imported",
     })?;
     let export = read_export(&text).map_err(|(problem, hint)| Error::Import {
         file: name.to_string(),

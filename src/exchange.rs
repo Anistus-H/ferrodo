@@ -105,6 +105,19 @@ pub struct ExportFile {
 /// imported`, or `upgrade fdo` for a newer version.
 pub fn read_export(text: &str) -> Result<ExportFile, (String, &'static str)> {
     const HINT: &str = "nothing was imported";
+    // Some editors start a UTF-8 file with a byte-order mark.
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    // Anything but an object (a list, a `--json` listing) isn't an export;
+    // say so instead of serde's view of the first mismatch.
+    let not_an_object =
+        serde_json::from_str::<serde_json::Value>(text).is_ok_and(|value| !value.is_object());
+    if not_an_object {
+        return Err((
+            ".: not a ferrodo export (expected an object with \"format\": \"ferrodo-export\")"
+                .to_string(),
+            HINT,
+        ));
+    }
     let mut json = serde_json::Deserializer::from_str(text);
     let file: ExportFile = serde_path_to_error::deserialize(&mut json)
         .map_err(|err| (format!("{}: {}", err.path(), err.inner()), HINT))?;
@@ -613,6 +626,28 @@ mod tests {
             read_error(&file("ferrodo-export", "0")).0,
             "version: unknown export version 0"
         );
+    }
+
+    #[test]
+    fn not_an_export() {
+        let listing = r#"[{"short_id": 1, "id": "x"}]"#;
+        for text in ["[]", "null", "\"x\"", "3", listing] {
+            assert_eq!(
+                read_error(text),
+                (
+                    ".: not a ferrodo export (expected an object with \"format\": \"ferrodo-export\")"
+                        .to_string(),
+                    "nothing was imported"
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn byte_order_mark_is_skipped() {
+        let text = format!("\u{FEFF}{}", with_task(TASK));
+        assert!(read_export(&text).is_ok(), "{:?}", read_export(&text).err());
     }
 
     #[test]

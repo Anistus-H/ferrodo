@@ -193,3 +193,14 @@ fn export_writes_through_a_symlink() {
     let file: ExportFile = serde_json::from_str(&std::fs::read_to_string(&real).unwrap()).unwrap();
     assert_eq!(file.tasks.len(), 1);
 }
+
+#[test]
+fn non_utf8_file() {
+    let home = Home::new();
+    std::fs::write(home.dir.path().join("f.json"), b"{\"format\": \"\xff\"}").unwrap();
+    other_db(&home)
+        .args(["import", "f.json"])
+        .assert()
+        .code(1)
+        .stderr("error: f.json: .: not UTF-8 text\nhint: nothing was imported\n");
+}
