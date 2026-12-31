@@ -481,7 +481,7 @@ impl TaskService {
                 let r = w.reader();
                 (r.all_projects()?, r.all_tasks()?)
             };
-            let plan = decide(&checked, &projects, &tasks, mode).map_err(rejected)?;
+            let plan = decide(&checked, &projects, &tasks, mode, moment.now).map_err(rejected)?;
             apply(w, plan, moment.now)
         })
     }
@@ -511,45 +511,24 @@ struct Plan {
 
 /// Decides each row of the file against the local rows (deleted ones
 /// included), then checks the merged list still keeps the subtask rules
-/// and unique live project names.
+/// and unique live project names. A row whose stored values wouldn't change
+/// isn't written. With [`ImportMode::Replace`], every file row wins and
+/// every live local row not in the file is deleted at `now`.
 fn decide(
     checked: &Checked,
     local_projects: &[Project],
     local_tasks: &[Task],
     mode: ImportMode,
+    now: Timestamp,
 ) -> std::result::Result<Plan, Vec<String>> {
+    let replace = mode == ImportMode::Replace;
     let wins = |file: Timestamp, local: Timestamp| mode == ImportMode::Replace || file > local;
 
-    // Projects: by ID, else a live one by name ignoring case.
-    let mut projects: Vec<Project> = local_projects.to_vec();
-    let mut project_ids: HashMap<ProjectId, ProjectId> = HashMap::new();
-    let mut planned_projects = Vec::new();
-    for (incoming, _) in &checked.projects {
-        let local = projects
-            .iter()
-            .position(|p| p.id == incoming.id)
-            .or_else(|| {
-                projects.iter().position(|p| {
-                    !incoming.is_deleted()
-                        && !p.is_deleted()
-                        && p.name.as_str().eq_ignore_ascii_case(incoming.name.as_str())
-                })
-            });
-        if let Some(k) = local {
-            project_ids.insert(incoming.id, projects[k].id);
-            if wins(incoming.updated_at, projects[k].updated_at) {
-                let project = &mut projects[k];
-                project.name = incoming.name.clone();
-                project.updated_at = incoming.updated_at;
-                project.deleted_at = incoming.deleted_at;
-                planned_projects.push((project.clone(), Change::Update));
-            }
-        } else {
-            project_ids.insert(incoming.id, incoming.id);
-            projects.push(incoming.clone());
-            planned_projects.push((incoming.clone(), Change::Insert));
-        }
-    }
+    let ProjectPlan {
+        all: projects,
+        ids: project_ids,
+        writes: planned_projects,
+    } = decide_projects(&checked.projects, local_projects, mode, now);
 
     // Tasks: by ID.
     let local_by_id: HashMap<TaskId, &Task> = local_tasks.iter().map(|t| (t.id, t)).collect();
@@ -559,7 +538,12 @@ fn decide(
         let mut task = incoming.clone();
         task.project = task.project.and_then(|id| project_ids.get(&id).copied());
         match local_by_id.get(&task.id) {
-            Some(local) if !wins(task.updated_at, local.updated_at) => report.unchanged += 1,
+            Some(local)
+                if !wins(task.updated_at, local.updated_at)
+                    || file_task(local, &task.path) == task =>
+            {
+                report.unchanged += 1;
+            }
             Some(local) => {
                 report.updated += 1;
                 planned_tasks.push(PlannedTask {
@@ -577,6 +561,22 @@ fn decide(
         }
     }
 
+    if replace {
+        let in_file: HashSet<TaskId> = checked.tasks.iter().map(|t| t.id).collect();
+        for local in local_tasks {
+            if !local.is_deleted() && !in_file.contains(&local.id) {
+                let mut task = file_task(local, "");
+                task.deleted_at = Some(now);
+                task.updated_at = now;
+                report.deleted += 1;
+                planned_tasks.push(PlannedTask {
+                    task,
+                    short_id: Some(local.short_id),
+                });
+            }
+        }
+    }
+
     let changed: HashSet<ProjectId> = planned_projects.iter().map(|(p, _)| p.id).collect();
     let problems = merged_problems(&projects, &changed, local_tasks, &planned_tasks);
     if !problems.is_empty() {
@@ -589,6 +589,79 @@ fn decide(
         names,
         report,
     })
+}
+
+/// The projects after an import.
+struct ProjectPlan {
+    /// Every project as it will be.
+    all: Vec<Project>,
+    /// Each file project ID and the ID of the row it ends up as.
+    ids: HashMap<ProjectId, ProjectId>,
+    /// The rows to write.
+    writes: Vec<(Project, Change)>,
+}
+
+/// Decides the projects: a file project matches a local one by ID, else a
+/// live one by name ignoring case; with [`ImportMode::Replace`] the file wins
+/// and every live local project it doesn't match is deleted at `now`.
+fn decide_projects(
+    incoming_projects: &[(Project, String)],
+    local_projects: &[Project],
+    mode: ImportMode,
+    now: Timestamp,
+) -> ProjectPlan {
+    let replace = mode == ImportMode::Replace;
+    let wins = |file: Timestamp, local: Timestamp| replace || file > local;
+    let mut projects: Vec<Project> = local_projects.to_vec();
+    let mut project_ids: HashMap<ProjectId, ProjectId> = HashMap::new();
+    let mut planned_projects = Vec::new();
+    let mut matched: HashSet<ProjectId> = HashSet::new();
+    for (incoming, _) in incoming_projects {
+        let local = projects
+            .iter()
+            .position(|p| p.id == incoming.id)
+            .or_else(|| {
+                projects.iter().position(|p| {
+                    !incoming.is_deleted()
+                        && !p.is_deleted()
+                        && p.name.as_str().eq_ignore_ascii_case(incoming.name.as_str())
+                })
+            });
+        if let Some(k) = local {
+            project_ids.insert(incoming.id, projects[k].id);
+            matched.insert(projects[k].id);
+            if wins(incoming.updated_at, projects[k].updated_at) {
+                let project = &mut projects[k];
+                let before = project.clone();
+                project.name = incoming.name.clone();
+                project.updated_at = incoming.updated_at;
+                project.deleted_at = incoming.deleted_at;
+                if *project != before {
+                    planned_projects.push((project.clone(), Change::Update));
+                }
+            }
+        } else {
+            project_ids.insert(incoming.id, incoming.id);
+            matched.insert(incoming.id);
+            projects.push(incoming.clone());
+            planned_projects.push((incoming.clone(), Change::Insert));
+        }
+    }
+    if replace {
+        for project in &mut projects {
+            if !project.is_deleted() && !matched.contains(&project.id) {
+                project.deleted_at = Some(now);
+                project.updated_at = now;
+                planned_projects.push((project.clone(), Change::Update));
+            }
+        }
+    }
+
+    ProjectPlan {
+        all: projects,
+        ids: project_ids,
+        writes: planned_projects,
+    }
 }
 
 /// One task of the merged list, as the rules see it.
@@ -743,6 +816,25 @@ fn apply(w: &mut Writer<'_>, plan: Plan, now: Timestamp) -> Result<ImportReport>
         w.update_task(task)?;
     }
     Ok(plan.report)
+}
+
+/// A local task as a file task at `path`, to compare or re-save it.
+fn file_task(task: &Task, path: &str) -> FileTask {
+    FileTask {
+        id: task.id,
+        title: task.title.clone(),
+        notes: task.notes.clone(),
+        status: task.status,
+        priority: task.priority,
+        schedule: task.schedule,
+        project: task.project.as_ref().map(|p| p.id),
+        parent: task.parent,
+        tags: task.tags.clone(),
+        created_at: task.created_at,
+        updated_at: task.updated_at,
+        deleted_at: task.deleted_at,
+        path: path.to_string(),
+    }
 }
 
 /// The model task for a checked file task.
@@ -1300,6 +1392,93 @@ mod tests {
         assert_eq!(b.undo().unwrap().as_deref(), Some("import backup.json"));
         assert_eq!(task_titles(&mut b), ["mine"]);
         assert!(project_named(&mut b, "work").is_none());
+    }
+
+    // ---- replacing ------------------------------------------------------
+
+    fn replace(s: &mut TaskService, file: &ExportFile) -> crate::Result<ImportReport> {
+        s.import(file, ImportMode::Replace, "backup.json")
+    }
+
+    fn live_titles(s: &mut TaskService) -> Vec<String> {
+        let mut titles: Vec<String> = s
+            .export(false)
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|t| t.title.clone())
+            .collect();
+        titles.sort_unstable();
+        titles
+    }
+
+    #[test]
+    fn replace_makes_the_list_the_file() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        import(&mut b, &file).unwrap();
+        add(&mut b, "extra @side");
+        // A local edit newer than the file: replace overwrites it anyway.
+        let mut plain = by_short_id(&mut b, 5).unwrap();
+        let original = plain.title.as_str().to_string();
+        plain.title = crate::model::Title::new("edited here").unwrap();
+        plain.updated_at = crate::service::test_support::ts(LATER);
+        crate::service::test_support::save(&mut b, &plain);
+        assert_eq!(
+            replace(&mut b, &file).unwrap(),
+            ImportReport {
+                added: 0,
+                updated: 1,
+                unchanged: 4,
+                deleted: 1,
+            }
+        );
+        let mut expected: Vec<String> = file.tasks.iter().map(|t| t.title.clone()).collect();
+        expected.sort_unstable();
+        assert_eq!(live_titles(&mut b), expected);
+        assert_eq!(by_short_id(&mut b, 5).unwrap().title.as_str(), original);
+        assert!(project_named(&mut b, "side").is_none());
+        let deleted = b.export(true).unwrap();
+        let extra = deleted.tasks.iter().find(|t| t.title == "extra").unwrap();
+        assert_eq!(extra.deleted_at.as_deref(), Some(AT));
+        assert_eq!(extra.updated_at, AT);
+    }
+
+    #[test]
+    fn replace_keeps_matching_rows_unchanged() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        import(&mut b, &file).unwrap();
+        let before = b.export(true).unwrap();
+        assert_eq!(
+            replace(&mut b, &file).unwrap(),
+            ImportReport {
+                added: 0,
+                updated: 0,
+                unchanged: 5,
+                deleted: 0,
+            }
+        );
+        assert_eq!(b.export(true).unwrap(), before);
+    }
+
+    #[test]
+    fn undo_after_replace() {
+        let (_a, mut a) = source();
+        let file = a.export(false).unwrap();
+        let (_b, mut b) = service();
+        add(&mut b, "mine1 @home");
+        add(&mut b, "mine2");
+        let report = replace(&mut b, &file).unwrap();
+        assert_eq!((report.added, report.deleted), (5, 2));
+        assert!(project_named(&mut b, "home").is_none());
+        assert_eq!(b.undo().unwrap().as_deref(), Some("import backup.json"));
+        assert_eq!(live_titles(&mut b), ["mine1", "mine2"]);
+        assert!(project_named(&mut b, "home").is_some());
+        // Short IDs are never reused: the imported ones (3..=7) stay taken.
+        assert_eq!(add(&mut b, "new").short_id.get(), 8);
     }
 
     #[test]
