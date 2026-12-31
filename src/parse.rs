@@ -22,7 +22,7 @@ pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
 
 pub(crate) use quick_add::{first_due, title as parse_title};
-pub(crate) use token::{NAME_HINT, RULE_HINT};
+pub(crate) use token::{NAME_HINT, PROJECT_NONE_HINT, RULE_HINT, tag_hint};
 
 use jiff::civil::Weekday;
 

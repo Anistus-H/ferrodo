@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    ferrodo::cli::install_crash_hook();
     match ferrodo::cli::main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

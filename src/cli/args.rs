@@ -27,7 +27,7 @@ pub(crate) struct Cli {
     )]
     pub config: Option<PathBuf>,
 
-    /// Don't print success messages (errors and warnings still print)
+    /// Don't print success messages or notes (errors and warnings still print)
     #[arg(short, long, global = true)]
     pub quiet: bool,
 
@@ -92,7 +92,7 @@ pub(crate) enum Command {
         #[arg(long, value_name = "TEXT", conflicts_with = "edit_note")]
         note: Option<String>,
 
-        /// Write the notes in your editor ($VISUAL or $EDITOR)
+        /// Write the notes in your editor (general.editor, $VISUAL or $EDITOR)
         #[arg(long)]
         edit_note: bool,
     },
@@ -125,7 +125,7 @@ pub(crate) enum Command {
         #[arg(long, value_name = "TEXT", conflicts_with = "edit_note")]
         note: Option<String>,
 
-        /// Write the notes in your editor ($VISUAL or $EDITOR)
+        /// Write the notes in your editor (general.editor, $VISUAL or $EDITOR)
         #[arg(long)]
         edit_note: bool,
 

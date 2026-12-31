@@ -34,15 +34,9 @@ use commands::Output;
 pub fn main() -> Result<()> {
     let cli = Cli::parse();
     let Some(command) = cli.command else {
-        let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
         return Err(Error::NotAllowed {
-            reason: if terminal {
-                "the TUI is not available yet"
-            } else {
-                "the TUI needs a terminal"
-            }
-            .to_string(),
-            hint: Some("see 'fdo --help'"),
+            reason: "fdo has no TUI yet".to_string(),
+            hint: Some("it comes in a later version; see 'fdo --help' for the commands"),
         });
     };
     // These two need no database or config, so they work anywhere.
@@ -73,11 +67,10 @@ pub fn main() -> Result<()> {
     let config = config::load(&config_path)?;
     let path = db_path(cli.db, std::env::var_os(DB_VAR))?;
     let clock = clock::from_env()?;
-    if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease") {
-        let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
-        if let Some(warning) = wsl_warning(&osrelease, &absolute) {
-            eprintln!("{warning}");
-        }
+    if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        && let Some(warning) = wsl_warning(&osrelease, &wsl_path(&path))
+    {
+        eprintln!("{warning}");
     }
     let store = Store::open(&path)?;
     let mut service = TaskService::new(store, clock, config.settings());
@@ -144,6 +137,53 @@ fn db_path(flag: Option<PathBuf>, env: Option<OsString>) -> Result<PathBuf> {
     Ok(data.join("ferrodo").join("ferrodo.db"))
 }
 
+/// Where `path` really is, for the WSL check: the deepest part of it that
+/// exists, resolved (`..` and symlinks, so a data folder linked into
+/// `/mnt/c/...` is seen), with the rest that doesn't exist yet appended.
+fn wsl_path(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut existing = absolute.as_path();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return rest.iter().rev().fold(real, |path, part| path.join(part));
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return absolute,
+        }
+    }
+}
+
+/// Where to report a crash.
+const ISSUES: &str = "https://github.com/Anistus-H/ferrodo/issues";
+
+/// The text printed when `fdo` crashes: where to report it, then the panic
+/// message and where in the code it happened.
+#[must_use]
+pub fn crash_report(message: &str, location: Option<(&str, u32)>) -> String {
+    let at = location.map_or_else(String::new, |(file, line)| format!(" (at {file}:{line})"));
+    format!("fdo crashed; please report at {ISSUES}\n{message}{at}")
+}
+
+/// Replaces Rust's panic output with [`crash_report`] on stderr. A panic
+/// is a bug; the exit code stays Rust's 101.
+pub fn install_crash_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "(no message)".to_string());
+        let location = info.location().map(|l| (l.file(), l.line()));
+        eprintln!("{}", crash_report(&message, location));
+    }));
+}
+
 /// The warning for a database on a Windows drive under WSL (spec §14), given
 /// the contents of `/proc/sys/kernel/osrelease` and the absolute path.
 fn wsl_warning(osrelease: &str, db: &Path) -> Option<String> {
@@ -162,6 +202,37 @@ mod tests {
     use super::*;
 
     const WSL: &str = "5.15.167.4-microsoft-standard-WSL2\n";
+
+    #[test]
+    fn wsl_path_follows_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("mnt");
+        std::fs::create_dir(&real).unwrap();
+        let link = dir.path().join("data");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // The existing part is resolved; the missing tail is kept.
+        let db = link.join("ferrodo").join("ferrodo.db");
+        let resolved = wsl_path(&db);
+        assert_eq!(
+            resolved,
+            real.canonicalize().unwrap().join("ferrodo/ferrodo.db")
+        );
+        // Nothing exists below the root: still absolute.
+        assert!(wsl_path(Path::new("/nonexistent-fdo/x.db")).is_absolute());
+    }
+
+    #[test]
+    fn crash_report_names_where_to_report() {
+        assert_eq!(
+            crash_report("boom", Some(("src/x.rs", 7))),
+            "fdo crashed; please report at https://github.com/Anistus-H/ferrodo/issues\n\
+             boom (at src/x.rs:7)"
+        );
+        assert_eq!(
+            crash_report("boom", None),
+            "fdo crashed; please report at https://github.com/Anistus-H/ferrodo/issues\nboom"
+        );
+    }
 
     #[test]
     fn wsl_warning_only_for_windows_drives_under_wsl() {

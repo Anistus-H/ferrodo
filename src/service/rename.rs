@@ -9,7 +9,7 @@
 use super::TaskService;
 use crate::error::{Error, Result};
 use crate::model::{ProjectName, ProjectRef, TagName};
-use crate::parse::NAME_HINT;
+use crate::parse::{NAME_HINT, PROJECT_NONE_HINT, tag_hint};
 
 /// What a rename did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,13 +167,19 @@ impl TaskService {
     }
 }
 
-/// An invalid new name, reported like an invalid `@name` / `+name`.
+/// An invalid new name, reported like an invalid `@name` / `+name`; `none`
+/// gets its own hint (it's reserved).
 fn invalid(what: &'static str, name: &str) -> Error {
+    let expected = match what {
+        "tag name" => tag_hint(name),
+        _ if name.eq_ignore_ascii_case("none") => PROJECT_NONE_HINT,
+        _ => NAME_HINT,
+    };
     Error::InvalidToken {
         what,
         value: name.to_string(),
         token: name.to_string(),
-        expected: NAME_HINT,
+        expected,
     }
 }
 
@@ -355,6 +361,15 @@ mod tests {
                 other => panic!("{new}: {other:?}"),
             }
         }
+        let hint = |err: Error| err.hint().map(str::to_string);
+        assert_eq!(
+            hint(s.rename_project("work", "None").unwrap_err()).as_deref(),
+            Some("\"none\" is reserved (@none means no project)")
+        );
+        assert_eq!(
+            hint(s.rename_tag("bug", "none").unwrap_err()).as_deref(),
+            Some("\"none\" is reserved; choose another tag name")
+        );
         match s.rename_tag("bug", "x y") {
             Err(err @ Error::InvalidToken { .. }) => assert_eq!(err.exit_code(), 2),
             other => panic!("{other:?}"),
