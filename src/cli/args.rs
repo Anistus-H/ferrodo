@@ -298,6 +298,9 @@ pub(crate) enum Command {
         shell: ShellArg,
     },
 
+    /// Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1
+    Man,
+
     /// Show, create or check the config file
     Config {
         #[command(subcommand)]

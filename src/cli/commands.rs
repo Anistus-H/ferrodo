@@ -138,7 +138,7 @@ pub(crate) fn execute(
         Command::Import { file, replace, yes } => {
             return import(service, &file, replace, yes, output, out);
         }
-        Command::Config { .. } | Command::Completions { .. } => {
+        Command::Config { .. } | Command::Completions { .. } | Command::Man => {
             unreachable!("run before the config is loaded")
         }
     };

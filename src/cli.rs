@@ -46,12 +46,13 @@ pub fn main() -> Result<()> {
         });
     };
     // These two need no database or config, so they work anywhere.
-    if let Command::Completions { shell } = command {
-        return commands::print(
-            &mut io::stdout().lock(),
-            &[docs::completions(shell)],
-            "cannot write the output",
-        );
+    let docs = match &command {
+        Command::Completions { shell } => Some(docs::completions(*shell)),
+        Command::Man => Some(docs::man_page()),
+        _ => None,
+    };
+    if let Some(text) = docs {
+        return commands::print(&mut io::stdout().lock(), &[text], "cannot write the output");
     }
     let config_path = config::config_path(
         cli.config,

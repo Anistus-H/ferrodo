@@ -88,6 +88,12 @@ fn docs_need_no_database_or_config() {
         .args(["completions", "bash"])
         .assert()
         .success();
+    home.fdo()
+        .env_remove("HOME")
+        .env_remove("FERRODO_DB")
+        .arg("man")
+        .assert()
+        .success();
     assert!(!home.db().exists());
     assert!(!Path::new(&home.dir.path().join(".local")).exists());
 }
@@ -99,4 +105,30 @@ fn unknown_shell_is_a_usage_error() {
         .args(["completions", "powershell"])
         .assert()
         .code(2);
+}
+
+#[test]
+fn man_page_renders_without_warnings() {
+    if !installed("groff") {
+        eprintln!("skipped: groff is not installed");
+        return;
+    }
+    let home = Home::new();
+    let page = home
+        .fdo()
+        .arg("man")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let path = home.dir.path().join("fdo.1");
+    std::fs::write(&path, page).unwrap();
+    let out = Command::new("groff")
+        .args(["-man", "-ww", "-z"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
