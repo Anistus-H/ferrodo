@@ -12,7 +12,7 @@ mod output;
 mod table;
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
@@ -163,12 +163,13 @@ fn wsl_path(path: &Path) -> PathBuf {
 /// Where to report a crash.
 const ISSUES: &str = "https://github.com/Anistus-H/ferrodo/issues";
 
-/// The text printed when `fdo` crashes: where to report it, then the panic
-/// message and where in the code it happened.
+/// The text printed when `fdo` crashes: its version and where to report
+/// it, then the panic message and where in the code it happened.
 #[must_use]
 pub fn crash_report(message: &str, location: Option<(&str, u32)>) -> String {
+    let version = env!("CARGO_PKG_VERSION");
     let at = location.map_or_else(String::new, |(file, line)| format!(" (at {file}:{line})"));
-    format!("fdo crashed; please report at {ISSUES}\n{message}{at}")
+    format!("fdo {version} crashed; please report at {ISSUES}\n{message}{at}")
 }
 
 /// Replaces Rust's panic output with [`crash_report`] on stderr. A panic
@@ -182,7 +183,14 @@ pub fn install_crash_hook() {
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "(no message)".to_string());
         let location = info.location().map(|l| (l.file(), l.line()));
-        eprintln!("{}", crash_report(&message, location));
+        // Not eprintln!: it panics again when stderr is closed.
+        let mut stderr = io::stderr().lock();
+        let _ = writeln!(stderr, "{}", crash_report(&message, location));
+        // With RUST_BACKTRACE=1, the backtrace too, as Rust would print it.
+        let backtrace = std::backtrace::Backtrace::capture();
+        if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+            let _ = writeln!(stderr, "{backtrace}");
+        }
     }));
 }
 
@@ -225,14 +233,20 @@ mod tests {
 
     #[test]
     fn crash_report_names_where_to_report() {
+        let version = env!("CARGO_PKG_VERSION");
         assert_eq!(
             crash_report("boom", Some(("src/x.rs", 7))),
-            "fdo crashed; please report at https://github.com/Anistus-H/ferrodo/issues\n\
-             boom (at src/x.rs:7)"
+            format!(
+                "fdo {version} crashed; please report at \
+                 https://github.com/Anistus-H/ferrodo/issues\nboom (at src/x.rs:7)"
+            )
         );
         assert_eq!(
             crash_report("boom", None),
-            "fdo crashed; please report at https://github.com/Anistus-H/ferrodo/issues\nboom"
+            format!(
+                "fdo {version} crashed; please report at \
+                 https://github.com/Anistus-H/ferrodo/issues\nboom"
+            )
         );
     }
 

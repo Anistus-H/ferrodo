@@ -245,24 +245,22 @@ fn sigil(name: &str, sigil: char) -> &str {
     name.strip_prefix(sigil).unwrap_or(name)
 }
 
+/// The help of `fdo <command>`, exactly as `fdo <command> --help` prints it
+/// (clap renders it), for a `--help` clap passed through among filter words
+/// or changes.
+fn command_help(command: &str) -> String {
+    use clap::CommandFactory;
+    let help = super::args::Cli::command()
+        .try_get_matches_from(["fdo", command, "--help"])
+        .map_or_else(|err| err.render().to_string(), |_| String::new());
+    help.trim_end().to_string()
+}
+
 /// Refuses `words` that look like options (`--title`).
 ///
 /// clap hands every argument after the first free word (filter words, edit
 /// modifiers) to those words, so an option written after them arrives here
 /// instead of being applied.
-/// The help of `fdo <command>`, as `fdo <command> --help` prints it, for a
-/// `--help` clap passed through among filter words or changes.
-fn command_help(command: &str) -> String {
-    use clap::CommandFactory;
-    let mut cli = super::args::Cli::command();
-    cli.build();
-    let help = match cli.find_subcommand(command) {
-        Some(sub) => sub.clone().render_long_help(),
-        None => cli.render_long_help(),
-    };
-    help.to_string().trim_end().to_string()
-}
-
 fn options_first(words: &[String], reason: &str, example: &'static str) -> Result<()> {
     if words.iter().any(|word| word.starts_with("--")) {
         return Err(Error::NotAllowed {
@@ -837,6 +835,19 @@ mod tests {
         ] {
             let out = ok(&mut s, args);
             assert!(out.contains(usage), "{args:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn help_after_words_matches_plain_help() {
+        use clap::CommandFactory;
+        for command in ["list", "today", "upcoming", "inbox", "edit"] {
+            let plain = Cli::command()
+                .try_get_matches_from(["fdo", command, "--help"])
+                .unwrap_err()
+                .render()
+                .to_string();
+            assert_eq!(command_help(command), plain.trim_end(), "{command}");
         }
     }
 

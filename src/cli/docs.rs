@@ -215,7 +215,7 @@ fn filters(roff: &mut Roff) {
         ),
         (
             "by:DATE, by:week",
-            "Due on or before that day; by:week means within the next 7 days.",
+            "Due on or before that day; by:week means by:+7d (overdue tasks included).",
         ),
         (
             "is:open, is:done, is:all",
@@ -392,6 +392,17 @@ mod tests {
             let shown = example.replace('-', "\\-");
             assert!(page.contains(&shown), "{example} not in the page");
         }
+    }
+
+    #[test]
+    fn by_week_includes_overdue_tasks() {
+        let page = man_page();
+        assert!(
+            page.contains("by:week means by:+7d (overdue tasks included)"),
+            "by:week wording"
+        );
+        let today: jiff::civil::Date = "2026-10-09".parse().unwrap();
+        crate::parse::parse_filter("by:+7d", today).unwrap();
     }
 
     #[test]
