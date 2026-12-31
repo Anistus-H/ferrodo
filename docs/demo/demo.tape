@@ -16,7 +16,7 @@ Set Margin 16
 Set MarginFill "#45475a"
 
 # A fresh home folder (default config, an empty database), a mauve ❯ prompt, and a
-# fixed clock (FERRODO_NOW, Monday 12 October 2026) so every recording is identical.
+# fixed clock (FERRODO_NOW, Monday 12 October 2026) so re-recordings show the same dates.
 Hide
 Type `export LANG=C.UTF-8 HOME=/tmp/fdo-demo PATH=/vhs/target/release:$PATH TZ=UTC FERRODO_NOW=2026-10-12T10:00:00Z`
 Enter

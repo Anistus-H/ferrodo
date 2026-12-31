@@ -8,12 +8,24 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo build --release --locked --quiet
+# The tape runs /vhs/target/release/fdo, so build exactly there (ignoring CARGO_TARGET_DIR).
+cargo build --release --locked --quiet --target-dir target
 
-docker run --rm \
-    -u "$(id -u):$(id -g)" \
-    -e HOME=/tmp \
-    -v "$PWD":/vhs \
-    ghcr.io/charmbracelet/vhs docs/demo/demo.tape
+vhs() {
+    docker run --rm \
+        -u "$(id -u):$(id -g)" \
+        -e HOME=/tmp \
+        -v "$PWD":/vhs \
+        "$@"
+}
+
+# VHS records failing commands without failing itself, so check fdo runs in the
+# container first rather than overwrite the GIF with "command not found".
+if ! vhs --entrypoint /vhs/target/release/fdo ghcr.io/charmbracelet/vhs --version >/dev/null; then
+    echo "record-demo: fdo doesn't run inside the VHS container; GIF left unchanged" >&2
+    exit 1
+fi
+
+vhs ghcr.io/charmbracelet/vhs docs/demo/demo.tape
 
 ls -lh docs/demo/demo.gif

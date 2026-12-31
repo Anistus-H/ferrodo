@@ -32,7 +32,9 @@
 
 ## Install
 
-The command is `fdo`. It runs on Linux (x86_64 and arm64), including WSL 2.
+The command is `fdo`. It runs on Linux (x86_64 and arm64), including WSL 2. On arm64 the prebuilt
+binary needs Ubuntu 22.04, Debian 12 or another system at least that new; on older ones, install
+from source.
 
 **Installer** (no Rust needed): downloads the right prebuilt binary, checks its SHA-256, and puts
 `fdo` in `~/.local/bin`.
@@ -57,14 +59,11 @@ The [release page](https://github.com/Anistus-H/ferrodo/releases/latest) also ha
 (with the man page and shell completions) and their SHA-256 checksums.
 
 <details>
-<summary><b>What the installer changes, and arm64 on older systems</b></summary>
+<summary><b>What the installer changes</b></summary>
 
 If `~/.local/bin` isn't on your `PATH` yet, the installer adds it through your shell startup files
 (`~/.profile`, `~/.bashrc`, `~/.zshrc`, and fish's `conf.d`). To skip that, run the last part as
 `| FERRODO_NO_MODIFY_PATH=1 sh`.
-
-On arm64 the prebuilt binary needs Ubuntu 22.04, Debian 12 or another system at least that new; on
-older ones, install from source.
 
 </details>
 
@@ -219,8 +218,9 @@ file. `NO_COLOR` turns colors off.
 
 ## Shell completions and the man page
 
-The release archives include both. `man fdo` covers every command, the quick-add and filter words,
-files, environment variables and exit codes.
+The release archives include both; the installer and cargo don't install them, so generate them
+as below. Once the page is installed, `man fdo` covers every command, the quick-add and filter
+words, files, environment variables and exit codes.
 
 <details>
 <summary><b>Generate them yourself</b></summary>
