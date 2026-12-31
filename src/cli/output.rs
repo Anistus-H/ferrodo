@@ -512,6 +512,23 @@ pub(crate) fn exported(export: &crate::exchange::ExportFile, file: &std::path::P
     )
 }
 
+/// `imported: 40 added, 3 updated, 2 unchanged`, plus `, 7 deleted` when
+/// replacing.
+pub(crate) fn imported(
+    report: &crate::service::ImportReport,
+    mode: crate::service::ImportMode,
+) -> String {
+    let deleted = if mode == crate::service::ImportMode::Replace {
+        format!(", {} deleted", report.deleted)
+    } else {
+        String::new()
+    };
+    format!(
+        "imported: {} added, {} updated, {} unchanged{deleted}",
+        report.added, report.updated, report.unchanged
+    )
+}
+
 /// `1 task`, `2 tasks`.
 fn count(n: usize, noun: &str) -> String {
     if n == 1 {

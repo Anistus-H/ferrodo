@@ -266,6 +266,22 @@ pub(crate) enum Command {
         include_deleted: bool,
     },
 
+    /// Read an export file into the list (newer edits win), or replace the
+    /// list with it (--replace --yes)
+    Import {
+        /// The export file; - reads stdin
+        #[arg(value_name = "FILE")]
+        file: String,
+
+        /// Make the list exactly the file: everything else is deleted
+        #[arg(long)]
+        replace: bool,
+
+        /// Confirm --replace
+        #[arg(long, requires = "replace")]
+        yes: bool,
+    },
+
     /// Show, create or check the config file
     Config {
         #[command(subcommand)]

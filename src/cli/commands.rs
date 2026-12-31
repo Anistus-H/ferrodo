@@ -13,10 +13,10 @@ use super::editor::{Draft, NoteEditor};
 use super::format;
 use super::output::{self, Layout};
 use crate::error::{Error, Result};
-use crate::exchange::{ProjectJson, TagJson, TaskJson};
+use crate::exchange::{ProjectJson, TagJson, TaskJson, read_export};
 use crate::model::ShortId;
 use crate::parse::{Change, parse_edit, parse_quick_add, parse_title};
-use crate::service::{AddOptions, EditOptions, TaskService, View};
+use crate::service::{AddOptions, EditOptions, ImportMode, TaskService, View};
 
 /// How output is printed: from the flags and the terminal.
 #[derive(Debug, Clone)]
@@ -140,6 +140,9 @@ pub(crate) fn execute(
             output: file,
             include_deleted,
         } => return export(service, file.as_deref(), include_deleted, output, out),
+        Command::Import { file, replace, yes } => {
+            return import(service, &file, replace, yes, output, out);
+        }
         Command::Config { .. } => unreachable!("run before the config is loaded"),
     };
     if output.quiet {
@@ -439,6 +442,50 @@ fn export(
     )
 }
 
+/// `fdo import`: reads `file` (`-` for stdin), imports it, prints the counts.
+/// `--replace` without `--yes` is refused before anything is read.
+fn import(
+    service: &mut TaskService,
+    file: &str,
+    replace: bool,
+    yes: bool,
+    output: &Output,
+    out: &mut impl Write,
+) -> Result<()> {
+    if replace && !yes {
+        return Err(Error::Refused {
+            reason: "--replace deletes every task that isn't in the file".to_string(),
+            hint: "add --yes to go ahead",
+        });
+    }
+    let (name, text) = if file == "-" {
+        let mut text = String::new();
+        let read = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+        ("stdin", read.map(|_| text))
+    } else {
+        (file, std::fs::read_to_string(file))
+    };
+    let text = text.map_err(|source| Error::Io {
+        context: format!("cannot read {name}"),
+        source,
+    })?;
+    let export = read_export(&text).map_err(|(problem, hint)| Error::Import {
+        file: name.to_string(),
+        problems: vec![problem],
+        hint,
+    })?;
+    let mode = if replace {
+        ImportMode::Replace
+    } else {
+        ImportMode::Merge
+    };
+    let report = service.import(&export, mode, name)?;
+    if output.quiet {
+        return Ok(());
+    }
+    print(out, &[output::imported(&report, mode)], SAVED)
+}
+
 /// Writes `value` as pretty-printed JSON and a newline, like [`print`].
 fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
     print(out, &[json_text(value)?], "cannot write the output")
@@ -668,6 +715,43 @@ mod tests {
         );
         assert_eq!(out, "");
         assert_eq!(by_short_id(&mut s, 1), None);
+    }
+
+    #[test]
+    fn import_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.json");
+        let file = file.to_str().unwrap();
+        let (_a, mut a) = service();
+        ok(&mut a, &["add", "one", "@work"]);
+        ok(&mut a, &["add", "two"]);
+        ok(&mut a, &["-q", "export", "-o", file]);
+        let (_b, mut b) = service();
+        assert_eq!(
+            ok(&mut b, &["import", file]),
+            "imported: 2 added, 0 updated, 0 unchanged\n"
+        );
+        ok(&mut b, &["add", "extra"]);
+        assert_eq!(
+            ok(&mut b, &["import", file, "--replace", "--yes"]),
+            "imported: 0 added, 0 updated, 2 unchanged, 1 deleted\n"
+        );
+        assert_eq!(ok(&mut b, &["-q", "import", file]), "");
+    }
+
+    #[test]
+    fn replace_needs_yes() {
+        let (_tmp, mut s) = service();
+        // Refused before the file is even read.
+        let (result, out) = run(&mut s, &["import", "/nonexistent/a.json", "--replace"]);
+        let err = result.unwrap_err();
+        assert_eq!(err.exit_code(), 4);
+        assert_eq!(
+            err.report(),
+            "error: --replace deletes every task that isn't in the file\nhint: add --yes to go ahead"
+        );
+        assert_eq!(out, "");
+        assert!(!parses(&["import", "a.json", "--yes"]));
     }
 
     #[test]
