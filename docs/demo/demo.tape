@@ -6,7 +6,7 @@ Output docs/demo/demo.gif
 Set Shell bash
 Set FontSize 18
 Set Width 860
-Set Height 460
+Set Height 510
 Set Padding 20
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 75ms
