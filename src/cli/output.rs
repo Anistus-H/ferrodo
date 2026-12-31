@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use super::format;
-use super::style::Role;
+use super::style::{self, Role};
 use super::table::{Cell, Line, Table};
 use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
 use crate::service::{
@@ -166,7 +166,63 @@ pub(crate) enum Layout {
     Done,
 }
 
-/// The lines of a listing; empty when there are no rows.
+/// The lines of a listing; empty when there are no rows. In a terminal (a
+/// width is set) the table is followed by a blank line and the dim
+/// [`summary`].
+pub(crate) fn listing(
+    rows: &[ViewRow],
+    layout: Layout,
+    today: Date,
+    output: &Output,
+) -> Vec<String> {
+    let mut lines = table(rows, layout, today, output);
+    if output.width.is_some() && !lines.is_empty() {
+        lines.push(String::new());
+        let summary = summary(rows, layout, today);
+        lines.push(style::paint(&summary, Role::Summary, output.color));
+    }
+    lines
+}
+
+/// `6 tasks · 2 due today · 1 overdue`: the listed tasks (top-level rows
+/// that aren't context rows, and subtasks; outside the Done view only open
+/// subtasks, since done ones are shown for context), then how many open ones
+/// are due today and overdue, each only when above 0. The Done view shows
+/// just the count.
+fn summary(rows: &[ViewRow], layout: Layout, today: Date) -> String {
+    let done_view = layout == Layout::Done;
+    let tasks: Vec<&Task> = rows
+        .iter()
+        .filter(|row| !row.context)
+        .map(|row| &row.task)
+        .chain(
+            rows.iter()
+                .flat_map(|row| &row.subtasks)
+                .filter(|sub| done_view || !sub.status.is_done()),
+        )
+        .collect();
+    let mut parts = vec![count(tasks.len(), "task")];
+    if !done_view {
+        let open_due = |due_on: &dyn Fn(Date) -> bool| {
+            tasks
+                .iter()
+                .filter(|task| !task.status.is_done())
+                .filter(|task| task.schedule.due().is_some_and(due_on))
+                .count()
+        };
+        match open_due(&|due| due == today) {
+            0 => {}
+            n => parts.push(format!("{n} due today")),
+        }
+        match open_due(&|due| due < today) {
+            0 => {}
+            n => parts.push(format!("{n} overdue")),
+        }
+    }
+    parts.join(" · ")
+}
+
+/// The table of a listing; empty when there are no rows.
 ///
 /// Columns: ID, PRI, then DUE (or DONE; Upcoming is grouped under date
 /// lines and has DUE only for subtasks' own dates), TITLE, and PROJECT and TAGS when any task in
@@ -174,12 +230,7 @@ pub(crate) enum Layout {
 /// a context row's title is in parentheses (and dim); a parent shows
 /// `(done/total)` over all its subtasks; a done task outside the Done view
 /// is marked `[x]`.
-pub(crate) fn listing(
-    rows: &[ViewRow],
-    layout: Layout,
-    today: Date,
-    output: &Output,
-) -> Vec<String> {
+fn table(rows: &[ViewRow], layout: Layout, today: Date, output: &Output) -> Vec<String> {
     if rows.is_empty() {
         return Vec::new();
     }
