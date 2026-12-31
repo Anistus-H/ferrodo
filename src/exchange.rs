@@ -1,13 +1,13 @@
-//! The public JSON shapes: `--json` output now, `fdo export` later.
+//! The public JSON shapes: `--json` output, and the `fdo export` file.
 //!
 //! These structs mirror the documented shape field for field (declaration
 //! order is key order), so the internal model can change without changing
 //! what scripts read. Breaking changes here need a major version bump.
 //! They are built from model types only.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::model::{Priority, ProjectRef, TagName, Task, timestamp_text};
+use crate::model::{Priority, Project, ProjectRef, TagName, Task, timestamp_text};
 
 /// A task as printed by `list --json` and `show --json`: the export task
 /// fields plus `short_id`, the project's name, `context` and `subtasks`.
@@ -53,13 +53,160 @@ pub struct TaskJson {
 }
 
 /// A task's recurrence: `{"rule": "1w", "anchor": "2026-09-29"}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecurrenceJson {
     /// The rule as typed after `every:`, normalized (`1d`, `2w`, `weekday`,
     /// `mon,thu`).
     pub rule: String,
     /// The date the series is computed from, `YYYY-MM-DD`.
     pub anchor: String,
+}
+
+impl RecurrenceJson {
+    fn new(recurrence: crate::model::Recurrence) -> Self {
+        Self {
+            rule: recurrence.rule.to_string(),
+            anchor: recurrence.anchor.to_string(),
+        }
+    }
+}
+
+/// What an export file says in `"format"`.
+pub const EXPORT_FORMAT: &str = "ferrodo-export";
+
+/// The export file version this `fdo` writes and reads.
+pub const EXPORT_VERSION: u32 = 1;
+
+/// A whole `fdo export` file. Read back by `fdo import`; a key it doesn't
+/// know is an error, so a typo in a hand-edited file isn't dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportFile {
+    /// Always [`EXPORT_FORMAT`].
+    pub format: String,
+    /// [`EXPORT_VERSION`] when written by this `fdo`.
+    pub version: u32,
+    /// When the file was written.
+    pub exported_at: String,
+    /// The projects, including any project an exported task points at.
+    pub projects: Vec<ProjectRecord>,
+    /// The tasks; tags travel inside them, by name.
+    pub tasks: Vec<TaskRecord>,
+}
+
+/// A project in an export file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRecord {
+    /// The project's ULID.
+    pub id: String,
+    /// The project's name.
+    pub name: String,
+    /// When the project was created.
+    pub created_at: String,
+    /// When the project last changed.
+    pub updated_at: String,
+    /// When the project was deleted.
+    pub deleted_at: Option<String>,
+}
+
+impl ProjectRecord {
+    /// `project` as written in an export.
+    #[must_use]
+    pub fn from_project(project: &Project) -> Self {
+        Self {
+            id: project.id.to_string(),
+            name: project.name.as_str().to_string(),
+            created_at: timestamp_text(project.created_at),
+            updated_at: timestamp_text(project.updated_at),
+            deleted_at: project.deleted_at.map(timestamp_text),
+        }
+    }
+}
+
+/// A task in an export file: the `--json` task without the short ID, the
+/// project's name, `context` and `subtasks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRecord {
+    /// The task's ULID.
+    pub id: String,
+    /// The title.
+    pub title: String,
+    /// The notes, as stored.
+    pub notes: Option<String>,
+    /// `"open"` or `"done"`.
+    pub status: StatusName,
+    /// `"high"`, `"med"`, `"low"`, or `null`.
+    pub priority: Option<PriorityName>,
+    /// `YYYY-MM-DD`.
+    pub due: Option<String>,
+    /// The project's ULID.
+    pub project_id: Option<String>,
+    /// The parent task's ULID, for a subtask.
+    pub parent_id: Option<String>,
+    /// Tag names, sorted, without `+`.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// How the task repeats.
+    pub recurrence: Option<RecurrenceJson>,
+    /// When the task was done.
+    pub completed_at: Option<String>,
+    /// When the task was created.
+    pub created_at: String,
+    /// When the task last changed.
+    pub updated_at: String,
+    /// When the task was deleted.
+    pub deleted_at: Option<String>,
+}
+
+impl TaskRecord {
+    /// `task` as written in an export.
+    #[must_use]
+    pub fn from_task(task: &Task) -> Self {
+        Self {
+            id: task.id.to_string(),
+            title: task.title.as_str().to_string(),
+            notes: task.notes.clone(),
+            status: if task.status.is_done() {
+                StatusName::Done
+            } else {
+                StatusName::Open
+            },
+            priority: task.priority.map(|priority| match priority {
+                Priority::High => PriorityName::High,
+                Priority::Med => PriorityName::Med,
+                Priority::Low => PriorityName::Low,
+            }),
+            due: task.schedule.due().map(|due| due.to_string()),
+            project_id: task.project.as_ref().map(|p| p.id.to_string()),
+            parent_id: task.parent.map(|id| id.to_string()),
+            tags: task.tags.iter().map(|t| t.as_str().to_string()).collect(),
+            recurrence: task.schedule.recurrence().map(|r| RecurrenceJson::new(*r)),
+            completed_at: task.status.completed_at().map(timestamp_text),
+            created_at: timestamp_text(task.created_at),
+            updated_at: timestamp_text(task.updated_at),
+            deleted_at: task.deleted_at.map(timestamp_text),
+        }
+    }
+}
+
+/// A task's status in an export file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusName {
+    Open,
+    Done,
+}
+
+/// A task's priority in an export file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PriorityName {
+    High,
+    Med,
+    Low,
 }
 
 impl TaskJson {
@@ -87,10 +234,7 @@ impl TaskJson {
             project: task.project.as_ref().map(|p| p.name.as_str().to_string()),
             parent_id: task.parent.map(|id| id.to_string()),
             tags: task.tags.iter().map(|t| t.as_str().to_string()).collect(),
-            recurrence: task.schedule.recurrence().map(|r| RecurrenceJson {
-                rule: r.rule.to_string(),
-                anchor: r.anchor.to_string(),
-            }),
+            recurrence: task.schedule.recurrence().map(|r| RecurrenceJson::new(*r)),
             completed_at: task.status.completed_at().map(timestamp_text),
             created_at: timestamp_text(task.created_at),
             updated_at: timestamp_text(task.updated_at),
@@ -285,6 +429,99 @@ mod tests {
         "context",
         "subtasks",
     ];
+
+    /// The documented key order of an export task.
+    const RECORD_KEYS: [&str; 14] = [
+        "id",
+        "title",
+        "notes",
+        "status",
+        "priority",
+        "due",
+        "project_id",
+        "parent_id",
+        "tags",
+        "recurrence",
+        "completed_at",
+        "created_at",
+        "updated_at",
+        "deleted_at",
+    ];
+
+    #[test]
+    fn task_record_keys_in_order() {
+        let (_tmp, mut s) = service();
+        let parent = add(&mut s, "Plan trip");
+        let mut task = added(
+            &mut s,
+            "Fix login @work +backend +api p:h every:week due:2026-10-12",
+            Some("Repro on staging"),
+        );
+        task.parent = Some(parent.id);
+        task.status = crate::model::Status::Done {
+            completed_at: now(),
+        };
+        task.deleted_at = Some(now());
+        let record = TaskRecord::from_task(&task);
+        assert_eq!(record.status, StatusName::Done);
+        assert_eq!(record.priority, Some(PriorityName::High));
+        let text = serde_json::to_string(&record).unwrap();
+        let positions: Vec<usize> = RECORD_KEYS
+            .iter()
+            .map(|key| {
+                text.find(&format!("\"{key}\""))
+                    .unwrap_or_else(|| panic!("{key}: {text}"))
+            })
+            .collect();
+        assert!(positions.is_sorted(), "{text}");
+        let value = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            value.as_object().unwrap().len(),
+            RECORD_KEYS.len(),
+            "{text}"
+        );
+        for part in [
+            "\"status\":\"done\"",
+            "\"priority\":\"high\"",
+            "\"tags\":[\"api\",\"backend\"]",
+            "\"recurrence\":{\"rule\":\"1w\",\"anchor\":\"2026-10-12\"}",
+            "\"completed_at\":\"2026-10-09T10:00:00.123Z\"",
+            "\"deleted_at\":\"2026-10-09T10:00:00.123Z\"",
+            "\"notes\":\"Repro on staging\"",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert_eq!(record.parent_id, Some(parent.id.to_string()));
+    }
+
+    #[test]
+    fn records_read_back() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "a @work +x p:l due:2026-10-20");
+        add_under(&mut s, "b", 1).unwrap();
+        add(&mut s, "c every:2w due:today");
+        let file = s.export(true).unwrap();
+        let text = serde_json::to_string_pretty(&file).unwrap();
+        let back: ExportFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, file);
+    }
+
+    #[test]
+    fn unknown_fields_are_refused() {
+        let base = r#"{"format": "ferrodo-export", "version": 1,
+            "exported_at": "2026-10-09T10:00:00.123Z", "projects": [], "tasks": []"#;
+        assert!(serde_json::from_str::<ExportFile>(&format!("{base}}}")).is_ok());
+        assert!(serde_json::from_str::<ExportFile>(&format!("{base}, \"extra\": 1}}")).is_err());
+        let task = r#"{"id": "x", "title": "t", "status": "open", "created_at": "c",
+            "updated_at": "u", "short_id": 3}"#;
+        let with_task = base.replace("\"tasks\": []", &format!("\"tasks\": [{task}]"));
+        assert!(serde_json::from_str::<ExportFile>(&format!("{with_task}}}")).is_err());
+        // Without the unknown key the same task reads, with defaults.
+        let plain = with_task.replace(", \"short_id\": 3", "");
+        let file: ExportFile = serde_json::from_str(&format!("{plain}}}")).unwrap();
+        assert_eq!(file.tasks[0].tags, Vec::<String>::new());
+        assert_eq!(file.tasks[0].notes, None);
+    }
 
     #[test]
     fn keys_in_documented_order() {

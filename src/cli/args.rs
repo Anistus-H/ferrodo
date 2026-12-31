@@ -255,6 +255,17 @@ pub(crate) enum Command {
     /// Undo the last change
     Undo,
 
+    /// Write every task and project as JSON, e.g. for a backup
+    Export {
+        /// Write to this file instead of stdout (replacing it)
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+
+        /// Include deleted tasks and projects
+        #[arg(long)]
+        include_deleted: bool,
+    },
+
     /// Show, create or check the config file
     Config {
         #[command(subcommand)]

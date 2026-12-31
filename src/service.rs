@@ -19,6 +19,7 @@ use crate::store::{Operation, Store, Writer};
 mod complete;
 mod delete;
 mod edit;
+mod export;
 mod rename;
 mod views;
 

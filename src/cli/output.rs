@@ -501,3 +501,22 @@ pub(crate) fn counted(names: impl Iterator<Item = (String, usize)>) -> Vec<Strin
         })
         .collect()
 }
+
+/// `exported 45 tasks and 3 projects to backup.json`.
+pub(crate) fn exported(export: &crate::exchange::ExportFile, file: &std::path::Path) -> String {
+    format!(
+        "exported {} and {} to {}",
+        count(export.tasks.len(), "task"),
+        count(export.projects.len(), "project"),
+        file.display()
+    )
+}
+
+/// `1 task`, `2 tasks`.
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}

@@ -4,6 +4,7 @@
 //! them in-process against a temporary database and a fixed clock.
 
 use std::io::Write;
+use std::path::Path;
 
 use jiff::tz::TimeZone;
 
@@ -80,17 +81,7 @@ pub(crate) fn execute(
                 err,
             )?]
         }
-        Command::Note { id } => {
-            let request = EditRequest {
-                id,
-                modifiers: Vec::new(),
-                title: None,
-                note: None,
-                edit_note: true,
-                parent: Change::Keep,
-            };
-            vec![edit(service, request, editor, err)?]
-        }
+        Command::Note { id } => vec![edit(service, EditRequest::notes(id), editor, err)?],
         Command::Edit {
             id,
             modifiers,
@@ -100,18 +91,22 @@ pub(crate) fn execute(
             parent,
             no_parent,
         } => {
-            let parent = match (parent, no_parent) {
-                (Some(parent), _) => Change::Set(parent),
-                (None, true) => Change::Clear,
-                (None, false) => Change::Keep,
-            };
             let request = EditRequest {
                 id,
                 modifiers,
                 title,
                 note,
                 edit_note,
-                parent,
+                parent: parent.map_or_else(
+                    || {
+                        if no_parent {
+                            Change::Clear
+                        } else {
+                            Change::Keep
+                        }
+                    },
+                    Change::Set,
+                ),
             };
             vec![edit(service, request, editor, err)?]
         }
@@ -141,6 +136,10 @@ pub(crate) fn execute(
             vec![output::renamed("tag", &report)]
         }
         Command::Undo => vec![output::undid(service.undo()?.as_deref())],
+        Command::Export {
+            output: file,
+            include_deleted,
+        } => return export(service, file.as_deref(), include_deleted, output, out),
         Command::Config { .. } => unreachable!("run before the config is loaded"),
     };
     if output.quiet {
@@ -246,6 +245,20 @@ struct EditRequest {
     note: Option<String>,
     edit_note: bool,
     parent: Change<ShortId>,
+}
+
+impl EditRequest {
+    /// `fdo note`: only the notes, in the editor.
+    fn notes(id: ShortId) -> Self {
+        Self {
+            id,
+            modifiers: Vec::new(),
+            title: None,
+            note: None,
+            edit_note: true,
+            parent: Change::Keep,
+        }
+    }
 }
 
 /// `fdo edit` and `fdo note`: one service edit, with the notes from the
@@ -403,7 +416,35 @@ pub(super) fn print(out: &mut impl Write, lines: &[String], context: &str) -> Re
     }
 }
 
+/// `fdo export`: the JSON on `out`, or written to `file` with a message.
+fn export(
+    service: &mut TaskService,
+    file: Option<&Path>,
+    include_deleted: bool,
+    output: &Output,
+    out: &mut impl Write,
+) -> Result<()> {
+    let export = service.export(include_deleted)?;
+    let Some(file) = file else {
+        return print_json(out, &export);
+    };
+    write_file(file, &json_text(&export)?)?;
+    if output.quiet {
+        return Ok(());
+    }
+    print(
+        out,
+        &[output::exported(&export, file)],
+        "cannot write the output",
+    )
+}
+
 /// Writes `value` as pretty-printed JSON and a newline, like [`print`].
+fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
+    print(out, &[json_text(value)?], "cannot write the output")
+}
+
+/// `value` as pretty-printed JSON.
 ///
 /// Control and invisible formatting characters that serde leaves raw (DEL,
 /// C1 controls, bidi overrides, zero-width characters) are written as
@@ -412,13 +453,12 @@ pub(super) fn print(out: &mut impl Write, lines: &[String], context: &str) -> Re
 /// are all in the Basic Multilingual Plane and can only occur inside strings,
 /// and serde already escapes newline and tab there, so a raw newline is
 /// layout.
-fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
-    const CONTEXT: &str = "cannot write the output";
+fn json_text(value: &impl serde::Serialize) -> Result<String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| Error::Io {
-        context: CONTEXT.to_string(),
+        context: "cannot write the output".to_string(),
         source: std::io::Error::other(e),
     })?;
-    let text = text
+    Ok(text
         .chars()
         .map(|c| {
             if format::is_hidden(c) {
@@ -427,8 +467,27 @@ fn print_json(out: &mut impl Write, value: &impl serde::Serialize) -> Result<()>
                 c.to_string()
             }
         })
-        .collect::<String>();
-    print(out, &[text], CONTEXT)
+        .collect())
+}
+
+/// Writes `text` and a newline to `file`, replacing it: through a temporary
+/// file (only the user can read it) in the same directory, synced and then
+/// renamed, so a crash never leaves half a backup.
+fn write_file(file: &Path, text: &str) -> Result<()> {
+    let dir = file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let io = |source| Error::Io {
+        context: format!("cannot write {}", file.display()),
+        source,
+    };
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+    writeln!(temp, "{text}")
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(io)?;
+    temp.persist(file).map_err(|err| io(err.error))?;
+    Ok(())
 }
 
 #[cfg(test)]
