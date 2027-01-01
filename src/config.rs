@@ -16,8 +16,10 @@ use toml::de::{DeString, DeTable, DeValue};
 use crate::error::{Error, Result};
 use crate::service::Settings;
 
+mod keys;
 mod ui;
 
+pub use keys::{ACTIONS, KeyCode, KeyPress, Keys, Sequence, parse_sequence, sequence_text};
 pub use ui::{
     ACCENT_NAMES, Accent, BorderStyle, COLOR_NAMES, ColorKey, ColorValue, ConfirmDelete,
     DetailPane, ThemeName, parse_color,
@@ -26,7 +28,7 @@ use ui::{ANSI_NAMES, BORDERS, CONFIRM_DELETES, DETAIL_PANES, THEMES, parse_rgb};
 
 /// The sections, and the settings each one holds, in the order they are
 /// suggested in.
-const SECTIONS: [(&str, &[&str]); 3] = [
+const SECTIONS: [(&str, &[&str]); 4] = [
     ("general", &["auto_complete_parent", "editor", "undo_depth"]),
     (
         "ui",
@@ -43,6 +45,8 @@ const SECTIONS: [(&str, &[&str]); 3] = [
         ],
     ),
     ("colors", &COLOR_NAMES),
+    // Its keys are the actions (checked apart).
+    ("keys", &[]),
 ];
 
 /// `ui.date_format` when the file doesn't set it: `Oct 04`.
@@ -103,6 +107,20 @@ pub const DEFAULT_TEXT: &str = r##"# ferrodo configuration. Each setting is show
 # priority_med, priority_low, project, tag, success, error. For example:
 #   overdue = "#e06c75"
 #   project = "bright-cyan"
+
+[keys]
+# The TUI's keys: action = ["key", ...]. List only the actions you change; the
+# rest keep their defaults ("?" in the TUI shows them). A key is a character
+# ("j", "G", ","), a named key (enter, esc, tab, backtab, space, backspace, up,
+# down, left, right, home, end, pageup, pagedown), either after "ctrl-" or
+# "alt-", or several keys in a row ("g g"). [] unbinds an action. ctrl-c always
+# quits. The actions: move_down, move_up, top, bottom, half_page_down,
+# half_page_up, focus_left, focus_right, focus_next, focus_prev, select,
+# toggle_done, add, add_subtask, edit, edit_notes, delete, cycle_priority,
+# indent, outdent, undo, search, clear_search, view_1 ... view_5, pick_project,
+# pick_tag, show_done, group_by_project, show_tags, toggle_sidebar,
+# toggle_detail, edit_config, help, quit.
+# move_down = ["j", "down"]
 "##;
 
 /// The allowed `undo_depth` values.
@@ -143,6 +161,8 @@ pub struct Config {
     pub confirm_delete: ConfirmDelete,
     /// `[colors]`: colours that replace the theme's, in file order.
     pub colors: Vec<(ColorKey, ColorValue)>,
+    /// `[keys]`: every TUI action's keys.
+    pub keys: Keys,
 }
 
 impl Default for Config {
@@ -162,6 +182,7 @@ impl Default for Config {
             auto_detail_min_width: 110,
             confirm_delete: ConfirmDelete::WithSubtasks,
             colors: Vec::new(),
+            keys: Keys::default(),
         }
     }
 }
@@ -305,10 +326,12 @@ impl Config {
         let mut checker = Checker {
             config: Config::default(),
             found: Vec::new(),
+            bound: Vec::new(),
         };
         for (key, value) in table.get_ref() {
             checker.top(key, value);
         }
+        checker.key_conflicts();
         if checker.found.is_empty() {
             return Ok(checker.config);
         }
@@ -337,6 +360,8 @@ impl Config {
 struct Checker {
     config: Config,
     found: Vec<(usize, String)>,
+    /// The actions `[keys]` binds, with where their value is.
+    bound: Vec<(&'static str, usize)>,
 }
 
 type Key<'i> = Spanned<DeString<'i>>;
@@ -382,6 +407,10 @@ impl Checker {
 
     /// A key inside `section`.
     fn setting(&mut self, section: &str, key: &Key<'_>, value: &Value<'_>) {
+        if section == "keys" {
+            self.binding(key, value);
+            return;
+        }
         let name = key.get_ref().as_ref();
         let own = SECTIONS
             .iter()
@@ -502,6 +531,102 @@ impl Checker {
                 }
             }
             _ => unreachable!("every TUI setting is handled"),
+        }
+    }
+
+    /// An action's keys in `[keys]`: a key sequence or a list of them.
+    fn binding(&mut self, key: &Key<'_>, value: &Value<'_>) {
+        let name = key.get_ref().as_ref();
+        let Some(&(action, _)) = ACTIONS.iter().find(|(action, _)| *action == name) else {
+            let names: Vec<&str> = ACTIONS.iter().map(|(action, _)| *action).collect();
+            let near = closest(name, &names)
+                .map(|near| format!(" (did you mean {near:?}?)"))
+                .unwrap_or_default();
+            self.report(
+                key.span().start,
+                format!("unknown action {name:?} in [keys]{near}"),
+            );
+            return;
+        };
+        let at = value.span().start;
+        let wrong = format!("{action} must be a key or a list of keys, e.g. [\"q\"]");
+        let texts: Vec<(usize, &str)> = match value.get_ref() {
+            DeValue::String(_) => value
+                .get_ref()
+                .as_str()
+                .map(|t| (at, t))
+                .into_iter()
+                .collect(),
+            DeValue::Array(items) => {
+                let texts: Option<Vec<_>> = items
+                    .iter()
+                    .map(|item| item.get_ref().as_str().map(|t| (item.span().start, t)))
+                    .collect();
+                let Some(texts) = texts else {
+                    self.report(at, wrong);
+                    return;
+                };
+                texts
+            }
+            _ => {
+                self.report(at, wrong);
+                return;
+            }
+        };
+        let ctrl_c = [KeyPress {
+            code: KeyCode::Char('c'),
+            ctrl: true,
+            alt: false,
+        }];
+        let mut sequences: Vec<Sequence> = Vec::new();
+        for (offset, text) in texts {
+            match parse_sequence(text) {
+                Ok(sequence) if sequence == ctrl_c => {
+                    self.report(offset, "ctrl-c always quits and can't be bound".to_string());
+                }
+                Ok(sequence) if !sequences.contains(&sequence) => sequences.push(sequence),
+                Ok(_) => {}
+                Err(message) => self.report(offset, message),
+            }
+        }
+        self.config.keys.set(action, sequences);
+        self.bound.push((action, at));
+    }
+
+    /// Bindings that can't all work: reported at the action set later in
+    /// the file.
+    fn key_conflicts(&mut self) {
+        let at = |bound: &[(&str, usize)], action: &str| {
+            bound.iter().find(|(a, _)| *a == action).map(|(_, at)| *at)
+        };
+        for (first, second, key) in keys::conflicts(&self.config.keys) {
+            let (here, other, offset) = match (at(&self.bound, first), at(&self.bound, second)) {
+                (Some(f), Some(s)) if f > s => (first, second, f),
+                (_, Some(s)) => (second, first, s),
+                (Some(f), None) => (first, second, f),
+                (None, None) => continue,
+            };
+            let short = parse_sequence(&key).unwrap_or_default();
+            let owns = |action: &str| self.config.keys.get(action).contains(&short);
+            let message = if owns(here) && owns(other) {
+                format!("{key:?} is bound to both {here} and {other}")
+            } else {
+                let (owner, longer_action) = if owns(here) {
+                    (here, other)
+                } else {
+                    (other, here)
+                };
+                let longer = self
+                    .config
+                    .keys
+                    .get(longer_action)
+                    .iter()
+                    .find(|seq| seq.len() > short.len() && seq.starts_with(&short))
+                    .map(|seq| sequence_text(seq))
+                    .unwrap_or_default();
+                format!("{key:?} ({owner}) is the start of {longer:?} ({longer_action})")
+            };
+            self.report(offset, message);
         }
     }
 
@@ -881,7 +1006,7 @@ mod tests {
             .lines()
             .filter(|line| !line.starts_with('#') && line.contains(" = "))
             .count();
-        assert_eq!(settings, 10, "{uncommented}");
+        assert_eq!(settings, 11, "{uncommented}");
         assert_eq!(parsed(&uncommented), Config::default());
     }
 
@@ -1287,5 +1412,71 @@ mod tests {
         assert_eq!(defaults.auto_detail_min_width, 110);
         assert_eq!(defaults.confirm_delete, ConfirmDelete::WithSubtasks);
         assert_eq!(defaults.colors, []);
+    }
+
+    // ---- [keys] (TUI PR 3) -----------------------------------------------
+
+    fn keys_of(text: &str) -> Keys {
+        parsed(&format!("[keys]\n{text}")).keys
+    }
+
+    fn seq(text: &str) -> Sequence {
+        parse_sequence(text).unwrap()
+    }
+
+    #[test]
+    fn keys_section_rebinds_only_what_it_lists() {
+        let keys = keys_of("quit = \"Q\"\ndelete = [\"d d\", \"ctrl-x\"]");
+        assert_eq!(keys.get("quit"), [seq("Q")]);
+        assert_eq!(keys.get("delete"), [seq("d d"), seq("ctrl-x")]);
+        let mut want = Keys::default();
+        want.set("quit", vec![seq("Q")]);
+        want.set("delete", vec![seq("d d"), seq("ctrl-x")]);
+        assert_eq!(keys, want);
+    }
+
+    #[test]
+    fn empty_list_unbinds() {
+        assert_eq!(keys_of("help = []").get("help"), Vec::<Sequence>::new());
+    }
+
+    #[test]
+    fn conflicts_name_both_actions() {
+        assert_eq!(
+            problems("[keys]\nadd = [\"x\"]"),
+            ["2:7: \"x\" is bound to both add and toggle_done"]
+        );
+        let keys = keys_of("add = [\"x\"]\ntoggle_done = [\"a\"]");
+        assert_eq!(keys.get("add"), [seq("x")]);
+        assert_eq!(keys.get("toggle_done"), [seq("a")]);
+        assert_eq!(
+            problems("[keys]\nadd = \"g\""),
+            ["2:7: \"g\" (add) is the start of \"g g\" (top)"]
+        );
+        // Reported at the action set later in the file.
+        assert_eq!(
+            problems("[keys]\nadd = \"z\"\nquit = \"z\""),
+            ["3:8: \"z\" is bound to both quit and add"]
+        );
+    }
+
+    #[test]
+    fn key_values_are_checked() {
+        assert_eq!(
+            problems("[keys]\nmove_dwn = \"j\""),
+            ["2:1: unknown action \"move_dwn\" in [keys] (did you mean \"move_down\"?)"]
+        );
+        assert_eq!(
+            problems("[keys]\nquit = [\"q\", \"foo\"]"),
+            ["2:14: \"foo\" is not a key"]
+        );
+        assert_eq!(
+            problems("[keys]\nquit = 1"),
+            ["2:8: quit must be a key or a list of keys, e.g. [\"q\"]"]
+        );
+        assert_eq!(
+            problems("[keys]\nquit = [\"ctrl-c\"]"),
+            ["2:9: ctrl-c always quits and can't be bound"]
+        );
     }
 }
