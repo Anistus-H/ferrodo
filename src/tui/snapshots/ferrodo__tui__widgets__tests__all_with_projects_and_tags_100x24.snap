@@ -1,0 +1,28 @@
+---
+source: src/tui/widgets.rs
+expression: draw(&app).backend()
+---
+"╭ Views ─────────────╮╭ All (6) ───────────────────────────────────────────────────────────────────╮"
+"│   Today          2 ││▌● ○ Fix login bug                                 work    +backend  Oct 04 │"
+"│   Upcoming       3 ││   ○ Write tests 1/2                               work               today │"
+"│   Inbox          1 ││   ├ ✓ unit                                                                 │"
+"│ ▌ All            6 ││   └ ○ integration                                                   Oct 15 │"
+"│   Done             ││   ○ Trip                                          travel  +trip     Oct 11 │"
+"│ PROJECTS           ││   ○ Pay rent                                      home              Oct 12 │"
+"│   home           1 ││   ○ Buy milk                                                               │"
+"│   travel         1 ││                                                                            │"
+"│   work           2 ││                                                                            │"
+"│ TAGS               ││                                                                            │"
+"│   +backend       1 ││                                                                            │"
+"│   +trip          1 ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"╰────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯"
+" NORMAL  1/7   tags shown · t to hide                                                 tags   ? help "

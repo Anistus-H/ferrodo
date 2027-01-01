@@ -1,0 +1,112 @@
+//! The status bar: the mode, the cursor position, the last message, and
+//! the toggles that are on.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+
+use crate::cli::style::Role;
+use crate::tui::app::{App, Mode};
+use crate::tui::keymap::Keymap;
+
+pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) {
+    let theme = &app.options.theme;
+    let count = app.task_line_count();
+    let position = if count == 0 {
+        "0/0".to_string()
+    } else {
+        format!("{}/{}", app.list_cursor + 1, count)
+    };
+    let (mode, mode_color) = match app.mode {
+        Mode::Normal => ("NORMAL", theme.accent),
+        Mode::Help => ("HELP", theme.cyan),
+        Mode::Picker(_) => ("GO TO", theme.blue),
+    };
+    let message = app
+        .message
+        .clone()
+        .or_else(|| keymap.pending().map(|key| format!("{key}…")))
+        .unwrap_or_default();
+    let toggles: Vec<&str> = [
+        (app.show_done, "done"),
+        (app.group, "by project"),
+        (app.show_tags, "tags"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+
+    let block_style = |bg| {
+        if theme.modern && theme.colored {
+            Style::new().bg(bg)
+        } else {
+            Style::new().add_modifier(Modifier::REVERSED)
+        }
+    };
+    let (inner, left, right) = if theme.modern {
+        if theme.colored {
+            let base = Style::new().bg(theme.surface).fg(theme.text);
+            frame.render_widget(Block::new().style(base), area);
+        }
+        let mode_style = block_style(mode_color)
+            .fg(theme.on_accent)
+            .add_modifier(Modifier::BOLD);
+        let left = vec![
+            Span::styled(
+                format!(" {mode} "),
+                if theme.colored {
+                    mode_style
+                } else {
+                    block_style(mode_color)
+                },
+            ),
+            Span::styled(
+                format!(" {position} "),
+                if theme.colored {
+                    Style::new().bg(theme.sel)
+                } else {
+                    Style::new()
+                },
+            ),
+            Span::raw("  "),
+            Span::raw(message),
+        ];
+        let mut right = Vec::new();
+        for name in toggles {
+            let style = if theme.colored {
+                Style::new().bg(theme.sel).fg(theme.cyan)
+            } else {
+                Style::new()
+            };
+            right.push(Span::styled(format!(" {name} "), style));
+            right.push(Span::raw(" "));
+        }
+        right.push(Span::styled(" ? help ", theme.muted()));
+        (area, left, right)
+    } else {
+        let block = Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let left = vec![
+            Span::styled(format!(" {position}  "), theme.muted()),
+            Span::raw(message),
+        ];
+        let mut right = Vec::new();
+        if !toggles.is_empty() {
+            let text = format!("showing {}   ", toggles.join(" · "));
+            right.push(Span::styled(text, theme.role(Role::HintLabel)));
+        }
+        right.push(Span::styled("? help  ", theme.muted()));
+        let mode_style = Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        right.push(Span::styled(format!(" {mode} "), mode_style));
+        (inner, left, right)
+    };
+    let right_width =
+        u16::try_from(right.iter().map(Span::width).sum::<usize>()).unwrap_or(u16::MAX);
+    let [l, r] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(inner);
+    frame.render_widget(Paragraph::new(Line::from(left)), l);
+    frame.render_widget(Paragraph::new(Line::from(right)), r);
+}

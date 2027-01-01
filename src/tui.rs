@@ -6,3 +6,4 @@ mod app;
 mod keymap;
 mod theme;
 mod update;
+mod widgets;

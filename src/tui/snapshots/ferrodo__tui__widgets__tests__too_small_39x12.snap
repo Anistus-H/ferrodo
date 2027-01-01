@@ -1,0 +1,16 @@
+---
+source: src/tui/widgets.rs
+expression: terminal.backend()
+---
+"                                       "
+"                                       "
+"                                       "
+"                                       "
+"                                       "
+"                                       "
+"    terminal too small (need 40x10)    "
+"                                       "
+"                                       "
+"                                       "
+"                                       "
+"                                       "

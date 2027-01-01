@@ -1,0 +1,19 @@
+---
+source: src/tui/widgets.rs
+expression: draw(&app).backend()
+---
+"╭ Today (2) ─────────────────────────────────────╮"
+"│▌● ○ Fix login bug                 work  Oct 04 │"
+"│   ○ Write tests 1/2               work   today │"
+"│   ├ ✓ unit                                     │"
+"│   └ ○ integration                       Oct 15 │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"│                                                │"
+"╰────────────────────────────────────────────────╯"
+" NORMAL  1/4                               ? help "

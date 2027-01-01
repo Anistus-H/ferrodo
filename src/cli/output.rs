@@ -533,7 +533,7 @@ fn field(lines: &mut Vec<String>, color: bool, label: &str, value: &str) {
 
 /// `Oct 04 (5 days overdue)`, `(today)`, `(tomorrow)`, `(in 3 days)`; just
 /// the date for a done task.
-fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
+pub(crate) fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
     let date = format::date(due, today, format);
     if done {
         return date;
@@ -550,7 +550,7 @@ fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
 }
 
 /// `every day`, `every 2 weeks`, `every weekday`, `every mon, thu`.
-fn repeat_words(rule: RecurRule) -> String {
+pub(crate) fn repeat_words(rule: RecurRule) -> String {
     match rule {
         RecurRule::Every(interval) => {
             let unit = match interval.unit() {
@@ -583,7 +583,7 @@ fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone, format: &str) -> String
 /// Notes as written, except control and invisible formatting characters
 /// (other than newline and tab), shown as `\u{1b}` so they can't move the
 /// cursor, recolor the terminal or hide text.
-fn escape_controls(text: &str) -> String {
+pub(crate) fn escape_controls(text: &str) -> String {
     text.chars()
         .map(|c| {
             if format::is_hidden(c) {
