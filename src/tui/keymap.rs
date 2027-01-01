@@ -828,4 +828,22 @@ mod tests {
         assert!(!lines.contains(&HelpLine::Heading("General")));
         assert_ne!(lines.last(), Some(&HelpLine::Blank));
     }
+
+    #[test]
+    fn readme_lists_every_default_key() {
+        let readme = include_str!("../../README.md");
+        for (keys, what) in Keymap::default().help_rows() {
+            let cell = format!("| {what} |");
+            let line = readme
+                .lines()
+                .find(|line| line.contains(&cell))
+                .unwrap_or_else(|| panic!("README's key table has no row for {what:?}"));
+            for key in keys.split(" | ") {
+                assert!(
+                    line.contains(&format!("`{key}`")),
+                    "README's row for {what:?} lacks `{key}`: {line}"
+                );
+            }
+        }
+    }
 }

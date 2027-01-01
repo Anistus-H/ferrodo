@@ -15,11 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes made from the command line within a second.
 - Change tasks from the TUI: `x` completes or reopens, `a` adds (with the view's project, tag or
   `due:today` filled in), `A` adds a subtask, `e` edits the whole line, `n` opens the notes in your
-  editor, `d d` deletes, `p` cycles the priority, `>` / `<` nest and un-nest, and `u` undoes. Deleting
+  editor, `dd` deletes, `p` cycles the priority, `>` / `<` nest and un-nest, and `u` undoes. Deleting
   a task with subtasks or completing one with open subtasks asks first; a refused line keeps your
   text and says why. Pasted text goes into the box as one line.
 - Live search in the TUI: `/` filters the current view as you type, with the same words as
   `fdo list`; `esc` clears it.
+- TUI settings in the config file: `ui.theme` (ferrodo dark and light, Catppuccin Mocha, Tokyo
+  Night, or your terminal's own colours), `ui.accent`, `ui.borders`, single colours in `[colors]`,
+  your own keys in `[keys]`, and `ui.sidebar`, `ui.detail_pane`, `ui.auto_detail_min_width` and
+  `ui.confirm_delete`. `?` shows the keys in groups.
+- `,,` in the TUI opens the config file in your editor and applies it when you close it; a
+  mistake keeps the old settings and says where it is. `fdo config edit` does the same from the
+  command line, then checks the file.
+
+### Changed
+
+- `fdo config init` lists every TUI key with its default, so you can see it before changing it.
+- "did you mean …?" in config errors now needs a closer match for short names.
 
 ## [0.1.1] - 2027-01-01
 
