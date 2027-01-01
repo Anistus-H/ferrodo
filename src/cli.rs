@@ -5,7 +5,7 @@ mod args;
 mod commands;
 mod config_commands;
 mod docs;
-mod editor;
+pub(crate) mod editor;
 mod files;
 pub(crate) mod format;
 pub(crate) mod output;
@@ -128,7 +128,8 @@ fn tui(cli: Cli) -> Result<()> {
         tz: jiff::tz::TimeZone::system(),
         theme: tui::theme::pick(colored, truecolor),
     };
-    tui::run(&mut service, options)
+    let editor = editor::ShellEditor::from_env(config.editor.zip(config_path.path));
+    tui::run(&mut service, options, &editor)
 }
 
 /// The service over the database (`--db`, `FERRODO_DB` or the default

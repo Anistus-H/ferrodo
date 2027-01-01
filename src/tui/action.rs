@@ -3,6 +3,8 @@
 
 use ratatui::crossterm::event::KeyEvent;
 
+use crate::model::ShortId;
+
 /// One thing the user or the loop asks the TUI to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -73,4 +75,7 @@ pub(crate) enum Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Effect {
     Quit,
+    /// Step aside from the terminal and open this task's notes in the
+    /// editor.
+    EditNotes(ShortId),
 }

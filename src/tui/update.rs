@@ -2,7 +2,10 @@
 //! the service when data must be read again.
 
 mod changes;
+mod notes;
 mod search;
+
+pub(crate) use notes::{Edited, edit_notes};
 
 use crate::error::Result;
 use crate::service::{TaskService, View};
@@ -94,6 +97,11 @@ pub(crate) fn update(
             app.size = (width, height);
             app.layout();
         }
+        Action::EditNotes => {
+            if let Some(task) = app.selected() {
+                effects.push(Effect::EditNotes(task.short_id));
+            }
+        }
         Action::Search => app.mode = Mode::Search,
         Action::ClearSearch => {
             if !app.search.text().is_empty() {
@@ -107,7 +115,6 @@ pub(crate) fn update(
         | Action::Add
         | Action::AddSubtask
         | Action::Edit
-        | Action::EditNotes
         | Action::Delete
         | Action::CyclePriority
         | Action::Indent
