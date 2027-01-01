@@ -23,6 +23,7 @@ use crate::config;
 use crate::error::{Error, Result};
 use crate::service::TaskService;
 use crate::store::Store;
+use crate::tui;
 use args::{Cli, ColorChoice, Command};
 use commands::Output;
 
@@ -59,11 +60,9 @@ pub fn main() -> Result<()> {
 
 /// [`main`] for already parsed arguments.
 fn main_with(cli: Cli) -> Result<()> {
-    let Some(command) = cli.command else {
-        return Err(Error::NotAllowed {
-            reason: "fdo has no TUI yet".to_string(),
-            hint: Some("it comes in a later version; see 'fdo --help' for the commands"),
-        });
+    let command = match cli.command {
+        None | Some(Command::Tui) => return tui(cli),
+        Some(command) => command,
     };
     // These two need no database or config, so they work anywhere.
     let docs = match &command {
@@ -93,15 +92,7 @@ fn main_with(cli: Cli) -> Result<()> {
         );
     }
     let config = config::load(&config_path)?;
-    let path = db_path(cli.db, std::env::var_os(DB_VAR))?;
-    let clock = clock::from_env()?;
-    if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease")
-        && let Some(warning) = wsl_warning(&osrelease, &wsl_path(&path))
-    {
-        eprintln!("{warning}");
-    }
-    let store = Store::open(&path)?;
-    let mut service = TaskService::new(store, clock, config.settings());
+    let mut service = open_service(cli.db, &config)?;
     let output = output_for(cli.quiet, cli.color, config.date_format.clone());
     commands::execute(
         command,
@@ -111,6 +102,48 @@ fn main_with(cli: Cli) -> Result<()> {
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     )
+}
+
+/// Opens the TUI (plain `fdo`, or `fdo tui`). It needs a terminal on stdin
+/// and stdout; that is checked before anything is read or created.
+fn tui(cli: Cli) -> Result<()> {
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return Err(Error::NotAllowed {
+            reason: "the TUI needs a terminal; see 'fdo --help'".to_string(),
+            hint: None,
+        });
+    }
+    let config_path = config::config_path(
+        cli.config,
+        std::env::var_os(CONFIG_VAR),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    let config = config::load(&config_path)?;
+    let mut service = open_service(cli.db, &config)?;
+    let colored = stream_color(cli.color, true, std::env::var_os("NO_COLOR").as_deref());
+    let truecolor = tui::theme::truecolor(std::env::var_os("COLORTERM").as_deref());
+    let options = tui::Options {
+        date_format: config.date_format.clone(),
+        tz: jiff::tz::TimeZone::system(),
+        theme: tui::theme::pick(colored, truecolor),
+    };
+    tui::run(&mut service, options)
+}
+
+/// The service over the database (`--db`, `FERRODO_DB` or the default
+/// path) and the clock (`FERRODO_NOW`), warning first when the database is
+/// on a Windows drive under WSL.
+fn open_service(db: Option<PathBuf>, config: &config::Config) -> Result<TaskService> {
+    let path = db_path(db, std::env::var_os(DB_VAR))?;
+    let clock = clock::from_env()?;
+    if let Ok(osrelease) = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        && let Some(warning) = wsl_warning(&osrelease, &wsl_path(&path))
+    {
+        eprintln!("{warning}");
+    }
+    let store = Store::open(&path)?;
+    Ok(TaskService::new(store, clock, config.settings()))
 }
 
 /// How to print: color per `--color` and `NO_COLOR` (spec §10.1), the

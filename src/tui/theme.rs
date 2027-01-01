@@ -92,6 +92,8 @@ impl Theme {
         )
     }
 
+    // Chosen with the `ui.theme` setting, which comes with the settings work.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn ferrodo_light() -> Self {
         Self::modern(
             "ferrodo light",
@@ -103,6 +105,8 @@ impl Theme {
         )
     }
 
+    // Chosen with the `ui.theme` setting, which comes with the settings work.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn catppuccin_mocha() -> Self {
         Self::modern(
             "Catppuccin Mocha",
@@ -114,6 +118,8 @@ impl Theme {
         )
     }
 
+    // Chosen with the `ui.theme` setting, which comes with the settings work.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn tokyo_night() -> Self {
         Self::modern(
             "Tokyo Night",
@@ -160,6 +166,8 @@ impl Theme {
     }
 
     /// The built-in themes, in the order a future setting lists them.
+    // Chosen with the `ui.theme` setting, which comes with the settings work.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn all() -> [Self; 5] {
         [
             Self::ferrodo_dark(),

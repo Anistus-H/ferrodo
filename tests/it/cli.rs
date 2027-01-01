@@ -71,10 +71,24 @@ fn a_hash_id_is_a_usage_error() {
 #[test]
 fn no_command_without_a_terminal() {
     let home = Home::new();
-    home.fdo().assert().code(2).stdout("").stderr(
-        "error: fdo has no TUI yet\n\
-             hint: it comes in a later version; see 'fdo --help' for the commands\n",
-    );
+    home.fdo()
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr("error: the TUI needs a terminal; see 'fdo --help'\n");
+    assert!(!home.db().exists());
+}
+
+#[test]
+fn tui_command_without_a_terminal() {
+    let home = Home::new();
+    home.fdo()
+        .arg("tui")
+        .assert()
+        .code(2)
+        .stdout("")
+        .stderr("error: the TUI needs a terminal; see 'fdo --help'\n");
+    assert!(!home.db().exists());
 }
 
 #[test]
