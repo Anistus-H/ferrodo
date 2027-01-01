@@ -4,8 +4,10 @@
 mod changes;
 mod notes;
 mod search;
+mod settings;
 
 pub(crate) use notes::{Edited, edit_notes};
+pub(crate) use settings::edit_config;
 
 use crate::error::Result;
 use crate::service::{TaskService, View};
@@ -104,8 +106,7 @@ pub(crate) fn update(
                 effects.push(Effect::EditNotes(task.short_id));
             }
         }
-        // Opening the config in the editor comes in a later commit.
-        Action::EditConfig => {}
+        Action::EditConfig => effects.push(Effect::EditConfig),
         Action::Search => app.mode = Mode::Search,
         Action::ClearSearch => {
             if !app.search.text().is_empty() {

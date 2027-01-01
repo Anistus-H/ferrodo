@@ -1,4 +1,4 @@
-//! `fdo config path`, `init` and `check`. They run before the config is
+//! `fdo config path`, `init`, `check` and `edit`. They run before the config is
 //! loaded, so a broken file never stops them.
 
 use std::io::Write;
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::args::ConfigAction;
 use super::commands::print;
+use super::editor::ShellEditor;
 use super::files::through_links;
 use crate::config::{self, ConfigPath, DEFAULT_TEXT};
 use crate::error::{Error, Result};
@@ -37,6 +38,7 @@ pub(super) fn run(
             vec![format!("wrote {}", file.display())]
         }
         ConfigAction::Check => vec![check(config)?],
+        ConfigAction::Edit => vec![edit(config)?],
     };
     print(out, &lines, "cannot write the output")
 }
@@ -61,7 +63,7 @@ fn path(config: &ConfigPath, db: Option<PathBuf>) -> Vec<String> {
 /// link kept. Written to a temporary file in the same directory and then
 /// renamed, so a reader never sees half a file; without `force`, the rename
 /// refuses to replace a file, even one created meanwhile.
-fn init(config: &ConfigPath, force: bool) -> Result<PathBuf> {
+pub(crate) fn init(config: &ConfigPath, force: bool) -> Result<PathBuf> {
     let file = config.path.clone().ok_or(Error::NoConfigDir)?;
     let target = through_links(&file);
     let dir = target
@@ -98,6 +100,22 @@ fn init(config: &ConfigPath, force: bool) -> Result<PathBuf> {
             source: err.error,
         }),
     }
+}
+
+/// `fdo config edit`: the file in the editor (written from the template
+/// first when missing), then [`check`]. The editor comes from the file when
+/// it loads, else from the environment (a broken file must still open).
+fn edit(config: &ConfigPath) -> Result<String> {
+    let file = config.path.clone().ok_or(Error::NoConfigDir)?;
+    if !file.exists() {
+        init(config, false)?;
+    }
+    let configured = config::load(config)
+        .ok()
+        .and_then(|loaded| loaded.editor)
+        .map(|editor| (editor, file.clone()));
+    ShellEditor::from_env(configured).edit_file(&file)?;
+    check(config)
 }
 
 /// `config ok: <path>`, or that there is no file and the defaults apply.

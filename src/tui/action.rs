@@ -80,4 +80,6 @@ pub(crate) enum Effect {
     /// Step aside from the terminal and open this task's notes in the
     /// editor.
     EditNotes(ShortId),
+    /// Step aside, open the config file in the editor, then apply it.
+    EditConfig,
 }

@@ -94,6 +94,9 @@ _fdo() {
             fdo__subcmd__config,check)
                 cmd="fdo__subcmd__config__subcmd__check"
                 ;;
+            fdo__subcmd__config,edit)
+                cmd="fdo__subcmd__config__subcmd__edit"
+                ;;
             fdo__subcmd__config,help)
                 cmd="fdo__subcmd__config__subcmd__help"
                 ;;
@@ -105,6 +108,9 @@ _fdo() {
                 ;;
             fdo__subcmd__config__subcmd__help,check)
                 cmd="fdo__subcmd__config__subcmd__help__subcmd__check"
+                ;;
+            fdo__subcmd__config__subcmd__help,edit)
+                cmd="fdo__subcmd__config__subcmd__help__subcmd__edit"
                 ;;
             fdo__subcmd__config__subcmd__help,help)
                 cmd="fdo__subcmd__config__subcmd__help__subcmd__help"
@@ -186,6 +192,9 @@ _fdo() {
                 ;;
             fdo__subcmd__help__subcmd__config,check)
                 cmd="fdo__subcmd__help__subcmd__config__subcmd__check"
+                ;;
+            fdo__subcmd__help__subcmd__config,edit)
+                cmd="fdo__subcmd__help__subcmd__config__subcmd__edit"
                 ;;
             fdo__subcmd__help__subcmd__config,init)
                 cmd="fdo__subcmd__help__subcmd__config__subcmd__init"
@@ -316,7 +325,7 @@ _fdo() {
             return 0
             ;;
         fdo__subcmd__config)
-            opts="-q -h --db --config --quiet --color --help path init check help"
+            opts="-q -h --db --config --quiet --color --help path init check edit help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -367,8 +376,34 @@ _fdo() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        fdo__subcmd__config__subcmd__edit)
+            opts="-q -h --db --config --quiet --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         fdo__subcmd__config__subcmd__help)
-            opts="path init check help"
+            opts="path init check edit help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -382,6 +417,20 @@ _fdo() {
             return 0
             ;;
         fdo__subcmd__config__subcmd__help__subcmd__check)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        fdo__subcmd__config__subcmd__help__subcmd__edit)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -656,7 +705,7 @@ _fdo() {
             return 0
             ;;
         fdo__subcmd__help__subcmd__config)
-            opts="path init check"
+            opts="path init check edit"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -670,6 +719,20 @@ _fdo() {
             return 0
             ;;
         fdo__subcmd__help__subcmd__config__subcmd__check)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        fdo__subcmd__help__subcmd__config__subcmd__edit)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )

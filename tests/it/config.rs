@@ -356,3 +356,39 @@ fn named_config_hint_keeps_the_flag() {
             broken.display()
         )));
 }
+
+#[test]
+fn config_edit_checks_after_editing() {
+    let home = Home::new();
+    let file = default_config(&home);
+    // No file yet: it's written from the template, then opened.
+    home.fdo()
+        .env("VISUAL", "true")
+        .args(["config", "edit"])
+        .assert()
+        .success()
+        .stdout(format!("config ok: {}\n", file.display()));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("[keys]"));
+    // A mistake made in the editor is reported (exit 1).
+    home.fdo()
+        .env(
+            "VISUAL",
+            "sh -c 'printf \"[ui]\\ntheme = 1\\n\" > \"$1\"' sh",
+        )
+        .args(["config", "edit"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains(
+            "2:9: theme must be a string, one of auto",
+        ));
+    // The editor still opens when the file is broken (it's what fixes it).
+    home.fdo()
+        .env(
+            "VISUAL",
+            "sh -c 'printf \"[ui]\\ntheme = \\\"terminal\\\"\\n\" > \"$1\"' sh",
+        )
+        .args(["config", "edit"])
+        .assert()
+        .success()
+        .stdout(format!("config ok: {}\n", file.display()));
+}

@@ -55,7 +55,7 @@ complete -c fdo -n "__fish_fdo_needs_command" -f -a "import" -d 'Read an export 
 complete -c fdo -n "__fish_fdo_needs_command" -f -a "completions" -d 'Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo'
 complete -c fdo -n "__fish_fdo_needs_command" -f -a "man" -d 'Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1'
 complete -c fdo -n "__fish_fdo_needs_command" -f -a "tui" -d 'Open the full-screen TUI (also plain fdo)'
-complete -c fdo -n "__fish_fdo_needs_command" -f -a "config" -d 'Show, create or check the config file'
+complete -c fdo -n "__fish_fdo_needs_command" -f -a "config" -d 'Show, create, edit or check the config file'
 complete -c fdo -n "__fish_fdo_needs_command" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c fdo -n "__fish_fdo_using_subcommand add" -l parent -d 'Make it a subtask of this task' -r
 complete -c fdo -n "__fish_fdo_using_subcommand add" -l note -d 'The task\'s notes' -r
@@ -273,17 +273,18 @@ always\t''
 never\t''"
 complete -c fdo -n "__fish_fdo_using_subcommand tui" -s q -l quiet -d 'Don\'t print success messages or notes (errors and warnings still print)'
 complete -c fdo -n "__fish_fdo_using_subcommand tui" -s h -l help -d 'Print help'
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -l db -d 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]' -r -F
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -l config -d 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]' -r -F
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -l color -d 'Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never' -r -f -a "auto\t''
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -l db -d 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]' -r -F
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -l config -d 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]' -r -F
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -l color -d 'Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never' -r -f -a "auto\t''
 always\t''
 never\t''"
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -s q -l quiet -d 'Don\'t print success messages or notes (errors and warnings still print)'
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -s h -l help -d 'Print help'
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -f -a "path" -d 'Show where the config file and the database are'
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -f -a "init" -d 'Write a commented config file with the defaults'
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -f -a "check" -d 'Check the config file and list every problem'
-complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -s q -l quiet -d 'Don\'t print success messages or notes (errors and warnings still print)'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -s h -l help -d 'Print help'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -f -a "path" -d 'Show where the config file and the database are'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -f -a "init" -d 'Write a commented config file with the defaults'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -f -a "check" -d 'Check the config file and list every problem'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -f -a "edit" -d 'Open the config file in your editor (writing it first if missing), then check it'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and not __fish_seen_subcommand_from path init check edit help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from path" -l db -d 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]' -r -F
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from path" -l config -d 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]' -r -F
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from path" -l color -d 'Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never' -r -f -a "auto\t''
@@ -306,9 +307,17 @@ always\t''
 never\t''"
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from check" -s q -l quiet -d 'Don\'t print success messages or notes (errors and warnings still print)'
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from check" -s h -l help -d 'Print help'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from edit" -l db -d 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]' -r -F
+complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from edit" -l config -d 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]' -r -F
+complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from edit" -l color -d 'Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never' -r -f -a "auto\t''
+always\t''
+never\t''"
+complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from edit" -s q -l quiet -d 'Don\'t print success messages or notes (errors and warnings still print)'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from edit" -s h -l help -d 'Print help'
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from help" -f -a "path" -d 'Show where the config file and the database are'
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from help" -f -a "init" -d 'Write a commented config file with the defaults'
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from help" -f -a "check" -d 'Check the config file and list every problem'
+complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from help" -f -a "edit" -d 'Open the config file in your editor (writing it first if missing), then check it'
 complete -c fdo -n "__fish_fdo_using_subcommand config; and __fish_seen_subcommand_from help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "add" -d 'Add a task, e.g. fdo add Fix login bug @work +backend p:h due:fri'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "note" -d 'Write a task\'s notes in your editor (edit --edit-note)'
@@ -331,10 +340,11 @@ complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcom
 complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "completions" -d 'Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "man" -d 'Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "tui" -d 'Open the full-screen TUI (also plain fdo)'
-complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "config" -d 'Show, create or check the config file'
+complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "config" -d 'Show, create, edit or check the config file'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and not __fish_seen_subcommand_from add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help" -f -a "help" -d 'Print this message or the help of the given subcommand(s)'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and __fish_seen_subcommand_from project" -f -a "rename" -d 'Rename it; if NEW already exists, the two are merged (undoable)'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and __fish_seen_subcommand_from tag" -f -a "rename" -d 'Rename it; if NEW already exists, the two are merged (undoable)'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and __fish_seen_subcommand_from config" -f -a "path" -d 'Show where the config file and the database are'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and __fish_seen_subcommand_from config" -f -a "init" -d 'Write a commented config file with the defaults'
 complete -c fdo -n "__fish_fdo_using_subcommand help; and __fish_seen_subcommand_from config" -f -a "check" -d 'Check the config file and list every problem'
+complete -c fdo -n "__fish_fdo_using_subcommand help; and __fish_seen_subcommand_from config" -f -a "edit" -d 'Open the config file in your editor (writing it first if missing), then check it'

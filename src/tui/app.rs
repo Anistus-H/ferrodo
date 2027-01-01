@@ -149,7 +149,6 @@ pub(crate) struct Options {
     pub tz: TimeZone,
     pub theme: Theme,
     /// What the terminal can show (to rebuild the theme).
-    #[allow(dead_code, reason = "until the config reload uses it (next commits)")]
     pub look: Look,
     /// `ui.sidebar`: shown at start (when wide enough).
     pub sidebar: bool,

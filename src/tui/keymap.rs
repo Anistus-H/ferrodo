@@ -295,6 +295,13 @@ impl Keymap {
             .map(|e| e.action)
     }
 
+    /// How `action`'s first key is written (`,`, `g g`), if it has one.
+    pub(crate) fn key_name(&self, action: Action) -> Option<String> {
+        let entry = self.entries.iter().find(|e| e.action == action)?;
+        let keys = entry.keys.first()?;
+        Some(keys.iter().map(|k| k.name()).collect::<Vec<_>>().join(" "))
+    }
+
     /// The first key of a sequence being typed, for the status bar.
     pub(crate) fn pending(&self) -> Option<String> {
         self.pending.map(|(key, _)| key.name())

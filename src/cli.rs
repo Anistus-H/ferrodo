@@ -3,7 +3,7 @@
 
 mod args;
 mod commands;
-mod config_commands;
+pub(crate) mod config_commands;
 mod docs;
 pub(crate) mod editor;
 mod files;
@@ -124,9 +124,7 @@ fn tui(cli: Cli) -> Result<()> {
     let colored = stream_color(cli.color, true, std::env::var_os("NO_COLOR").as_deref());
     let truecolor = tui::theme::truecolor(std::env::var_os("COLORTERM").as_deref());
     let look = tui::theme::Look { colored, truecolor };
-    let options = tui::Options::new(&config, look, jiff::tz::TimeZone::system());
-    let editor = editor::ShellEditor::from_env(config.editor.zip(config_path.path));
-    tui::run(&mut service, options, &config.keys, &editor)
+    tui::run(&mut service, &config, &config_path, look)
 }
 
 /// The service over the database (`--db`, `FERRODO_DB` or the default

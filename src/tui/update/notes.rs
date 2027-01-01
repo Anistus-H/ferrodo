@@ -41,6 +41,16 @@ pub(crate) fn edit_notes(
     Ok(())
 }
 
+/// The editor's error, with its hint after ` · ` (what to fix, or where
+/// the text was kept).
+pub(super) fn editor_failed(err: &crate::Error) -> Message {
+    let text = match err.hint() {
+        Some(hint) => format!("{err} · {hint}"),
+        None => err.to_string(),
+    };
+    Message { text, error: true }
+}
+
 /// Saves the editor's result and says how it went.
 fn saved(app: &mut App, service: &mut TaskService, id: ShortId, result: Edited) -> Message {
     let draft = match result {
@@ -48,13 +58,7 @@ fn saved(app: &mut App, service: &mut TaskService, id: ShortId, result: Edited) 
         Ok(Some(draft)) => draft,
         // The editor's hint says what to fix (`check $VISUAL or $EDITOR`)
         // or where the notes are kept.
-        Err(err) => {
-            let text = match err.hint() {
-                Some(hint) => format!("{err} · {hint}"),
-                None => err.to_string(),
-            };
-            return Message { text, error: true };
-        }
+        Err(err) => return editor_failed(&err),
     };
     let options = EditOptions {
         notes: Some(draft.text.clone()),
