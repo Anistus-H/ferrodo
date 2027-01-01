@@ -6,7 +6,7 @@ mod commands;
 pub(crate) mod config_commands;
 mod docs;
 pub(crate) mod editor;
-mod files;
+pub(crate) mod files;
 pub(crate) mod format;
 pub(crate) mod output;
 pub(crate) mod style;

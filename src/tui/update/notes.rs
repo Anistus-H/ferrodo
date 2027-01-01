@@ -70,7 +70,7 @@ fn saved(app: &mut App, service: &mut TaskService, id: ShortId, result: Edited) 
                 return Message::error(&err);
             }
             if report.changed {
-                Message::info(format!("{} · u to undo", edited(&report)))
+                Message::info(format!("{}{}", edited(&report), app.undo_hint()))
             } else {
                 Message::info(edited(&report))
             }

@@ -265,8 +265,13 @@ impl Keymap {
                     self.pending = None;
                     return Some(Action::Cancel);
                 }
-                // The movement keys (and `g g`) scroll the help.
-                self.normal(key, now).filter(|action| {
+                // The movement keys (and `g g`) scroll the help; its own key
+                // closes it, remapped or not.
+                let action = self.normal(key, now);
+                if action == Some(Action::Help) {
+                    return Some(Action::Cancel);
+                }
+                action.filter(|action| {
                     matches!(
                         action,
                         Action::MoveDown
@@ -845,5 +850,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_remapped_help_key_also_closes_the_help() {
+        let mut map = Keymap::new(&keys("help = [\"H\"]"));
+        let now = Instant::now();
+        assert_eq!(map.resolve(Mode::Normal, ch('H'), now), Some(Action::Help));
+        assert_eq!(map.resolve(Mode::Help, ch('H'), now), Some(Action::Cancel));
+        assert_eq!(map.resolve(Mode::Help, ch('?'), now), Some(Action::Cancel));
     }
 }

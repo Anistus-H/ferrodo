@@ -228,7 +228,7 @@ fn submit(app: &mut App, kind: InputKind, service: &mut TaskService) -> Result<(
             if !select_task(app, task.id) {
                 text.push_str(" (not in this view)");
             }
-            app.message = Some(Message::info(format!("{text} · u to undo")));
+            app.message = Some(Message::info(format!("{text}{}", app.undo_hint())));
         }
     }
     Ok(())
@@ -270,7 +270,8 @@ fn changed(
     if let Some(task) = task.into() {
         select_task(app, task);
     }
-    app.message = Some(Message::info(format!("{} · u to undo", lines.join(" · "))));
+    let hint = app.undo_hint();
+    app.message = Some(Message::info(format!("{}{hint}", lines.join(" · "))));
     Ok(())
 }
 
@@ -657,6 +658,20 @@ mod tests {
         assert!(is_error(&app));
         assert_eq!(message(&app), Some("task 2 has subtasks"));
         assert_eq!(parent_of(&mut s, 2), None);
+    }
+
+    #[test]
+    fn the_undo_hint_follows_the_keys() {
+        let (_tmp, mut s, mut app) = ready();
+        app.undo_key = Some("U".to_string());
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::ToggleDone]);
+        assert_eq!(message(&app), Some("completed 1 · U to undo"));
+        app.undo_key = None;
+        run(&mut app, &mut s, &[Action::Undo]);
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::ToggleDone]);
+        assert_eq!(message(&app), Some("completed 1"));
     }
 
     #[test]

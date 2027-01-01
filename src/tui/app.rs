@@ -13,6 +13,7 @@ use crate::config::{Config, ConfirmDelete, DetailPane};
 use crate::error::{Error, Result};
 use crate::model::{ShortId, Task, TaskId};
 use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
+use crate::tui::action::Action;
 use crate::tui::input::Input;
 use crate::tui::keymap::Keymap;
 use crate::tui::theme::{Look, Theme};
@@ -158,6 +159,8 @@ pub(crate) struct Options {
     pub auto_detail_min_width: u16,
     /// `ui.confirm_delete`.
     pub confirm_delete: ConfirmDelete,
+    /// The config these options were made from (to tell a real change).
+    pub config: Config,
 }
 
 impl Options {
@@ -172,6 +175,7 @@ impl Options {
             detail_pane: config.detail_pane,
             auto_detail_min_width: config.auto_detail_min_width,
             confirm_delete: config.confirm_delete,
+            config: config.clone(),
         }
     }
 }
@@ -221,6 +225,9 @@ pub(crate) struct App {
     pub help_scroll: usize,
     /// How many rows the help has.
     pub help_len: usize,
+    /// How the undo key is written, for the ` · u to undo` hint (`None`
+    /// when undo has no key).
+    pub undo_key: Option<String>,
     /// The terminal's width and height.
     pub size: (u16, u16),
     pub areas: Areas,
@@ -272,6 +279,7 @@ impl App {
             picker_cursor: 0,
             help_scroll: 0,
             help_len: Keymap::default().help_lines().len(),
+            undo_key: Keymap::default().key_name(Action::Undo),
             size,
             areas: Areas::default(),
             today: service.today(),
@@ -283,6 +291,15 @@ impl App {
         app.layout();
         app.reload(service)?;
         Ok(app)
+    }
+
+    /// ` · u to undo` after a change, with the key undo has (nothing when
+    /// it has none).
+    pub(crate) fn undo_hint(&self) -> String {
+        self.undo_key
+            .as_ref()
+            .map(|key| format!(" · {key} to undo"))
+            .unwrap_or_default()
     }
 
     /// Whether the screen is below 40×10, where only a message shows.

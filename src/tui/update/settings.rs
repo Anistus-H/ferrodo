@@ -8,6 +8,7 @@ use std::path::Path;
 
 use super::notes::editor_failed;
 use crate::cli::config_commands;
+use crate::cli::files::through_links;
 use crate::config::{self, Config, ConfigPath};
 use crate::error::{Error, Result};
 use crate::service::TaskService;
@@ -40,16 +41,18 @@ pub(crate) fn edit_config(
         app.message = Some(Message::error(&err));
         return Ok(None);
     }
-    let before = std::fs::read(&file).ok();
-    if let Err(err) = editor(&file)? {
+    // The file itself, so an editor that saves by renaming keeps a link.
+    if let Err(err) = editor(&through_links(&file))? {
         app.message = Some(editor_failed(&err));
         return Ok(None);
     }
-    if before.is_some() && std::fs::read(&file).ok() == before {
-        app.message = Some(Message::info("config unchanged"));
-        return Ok(None);
-    }
+    // Read back every time: the file may still be broken from last time,
+    // or changed outside the TUI.
     match config::load(path) {
+        Ok(config) if config == app.options.config => {
+            app.message = Some(Message::info("config unchanged"));
+            Ok(None)
+        }
         Ok(config) => {
             app.message = Some(match apply(app, service, keymap, &config) {
                 Ok(()) => Message::info("settings applied"),
@@ -108,6 +111,7 @@ fn apply(
     app.options = Options::new(config, old.look, old.tz.clone());
     *keymap = Keymap::new(&config.keys);
     app.help_len = keymap.help_lines().len();
+    app.undo_key = keymap.key_name(Action::Undo);
     service.set_settings(config.settings());
     app.layout();
     app.reload(service)

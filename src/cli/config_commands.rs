@@ -114,7 +114,8 @@ fn edit(config: &ConfigPath) -> Result<String> {
         .ok()
         .and_then(|loaded| loaded.editor)
         .map(|editor| (editor, file.clone()));
-    ShellEditor::from_env(configured).edit_file(&file)?;
+    // The file itself, so an editor that saves by renaming keeps a link.
+    ShellEditor::from_env(configured).edit_file(&through_links(&file))?;
     check(config)
 }
 

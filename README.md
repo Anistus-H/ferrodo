@@ -316,7 +316,8 @@ your terminal's own 16 colours. **Accents**: `steel-blue`, `teal`, `emerald`, `v
 `amber`, `ice`, `orange`, or `#rrggbb`. **Colours** you can set in `[colors]`: `background`,
 `panel`, `selection`, `border`, `text`, `muted`, `accent`, `overdue`, `today`, `priority_high`,
 `priority_med`, `priority_low`, `project`, `tag`, `success`, `error` (with the `terminal` theme,
-`background`, `panel`, `border` and `text` have no effect). `fdo config init` writes every key
+`background` has no effect, and `panel`, `border` and `text` apply only when `borders` isn't
+`plain`). `fdo config init` writes every key
 action with its default keys, so you can see them before changing one.
 
 `--db` / `FERRODO_DB` and `--config` / `FERRODO_CONFIG` point fdo at another database or config

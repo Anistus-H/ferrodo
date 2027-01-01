@@ -778,4 +778,19 @@ mod tests {
         let app = configured("[ui]\nborders = \"rounded\"", look, 80, 24);
         insta::assert_snapshot!(draw(&app).backend());
     }
+
+    #[test]
+    fn the_help_hint_follows_the_keys() {
+        let (_tmp, _s, app) = with_fixture(100, 24);
+        let screen = |keys: &str| {
+            let config = crate::config::Config::parse(&format!("[keys]\n{keys}")).unwrap();
+            let keymap = Keymap::new(&config.keys);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|frame| render(&app, &keymap, frame)).unwrap();
+            row(&terminal, 23)
+        };
+        assert!(screen("").contains("? help"), "{}", screen(""));
+        assert!(screen("help = \"H\"").contains("H help"));
+        assert!(!screen("help = []").contains("help"));
+    }
 }

@@ -71,7 +71,18 @@ pub fn parse_sequence(text: &str) -> Result<Sequence, String> {
 }
 
 fn parse_key(word: &str) -> Result<KeyPress, String> {
-    let not_a_key = || format!("{word:?} is not a key");
+    let not_a_key = || {
+        // `dd`, as the help writes it, is two keys in the config.
+        let chars: Vec<String> = word.chars().map(String::from).collect();
+        if chars.len() > 1 && !word.contains('-') {
+            let spaced = chars.join(" ");
+            format!(
+                "{word:?} is not a key (keys pressed in a row are separated by spaces: {spaced:?})"
+            )
+        } else {
+            format!("{word:?} is not a key")
+        }
+    };
     let (ctrl, alt, rest) = if let Some(rest) = word.strip_prefix("ctrl-") {
         (true, false, rest)
     } else if let Some(rest) = word.strip_prefix("alt-") {
@@ -269,14 +280,10 @@ mod tests {
             parse_sequence("ctrl-"),
             Err("\"ctrl-\" is not a key".to_string())
         );
-        assert_eq!(
-            parse_sequence("foo"),
-            Err("\"foo\" is not a key".to_string())
-        );
-        assert_eq!(
-            parse_sequence("g foo"),
-            Err("\"foo\" is not a key".to_string())
-        );
+        let spaced =
+            "\"foo\" is not a key (keys pressed in a row are separated by spaces: \"f o o\")";
+        assert_eq!(parse_sequence("foo"), Err(spaced.to_string()));
+        assert_eq!(parse_sequence("g foo"), Err(spaced.to_string()));
         assert_eq!(parse_sequence(" "), Err("a key can't be empty".to_string()));
     }
 

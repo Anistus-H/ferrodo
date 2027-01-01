@@ -181,6 +181,7 @@ pub(crate) fn run(
     let mut app = App::new(service, options, (size.width, size.height))?;
     let mut keymap = Keymap::new(&config.keys);
     app.help_len = keymap.help_lines().len();
+    app.undo_key = keymap.key_name(Action::Undo);
     let mut screen = TerminalScreen {
         terminal,
         editor: editor_for(config, config_path),
@@ -680,7 +681,72 @@ mod tests {
             &path,
             writes("[ui]\ntheme = \"terminal\"\n"),
         );
-        assert_eq!(edited.config_edits, [file]);
+        assert_eq!(edited.config_edits, std::slice::from_ref(&file));
+        assert_eq!(app.options.theme.name, "terminal");
+        // Broken again, then opened and closed without a change: still an
+        // error, not "unchanged".
+        std::fs::write(&file, broken).unwrap();
+        press_with_config(&mut app, &mut s, &mut keymap, ",,", &path, writes(broken));
+        press_with_config(
+            &mut app,
+            &mut s,
+            &mut keymap,
+            ",,",
+            &path,
+            Box::new(|_| Ok(())),
+        );
+        let (text, error) = message(&app).unwrap();
+        assert!(error && text.starts_with("config.toml:2:9:"), "{text}");
+        assert_eq!(app.options.theme.name, "terminal");
+    }
+
+    #[test]
+    fn comma_applies_changes_made_outside_the_tui() {
+        let (tmp, mut s) = service();
+        let mut app = app(&mut s);
+        let path = config_in(&tmp);
+        // Another terminal (or a dotfiles pull) changed the file.
+        std::fs::write(path.path.as_ref().unwrap(), "[ui]\ntheme = \"terminal\"\n").unwrap();
+        press_with_config(
+            &mut app,
+            &mut s,
+            &mut Keymap::default(),
+            ",,",
+            &path,
+            Box::new(|_| Ok(())),
+        );
+        assert_eq!(app.options.theme.name, "terminal");
+        assert_eq!(message(&app), Some(("settings applied", false)));
+    }
+
+    #[test]
+    fn comma_opens_the_file_a_link_points_to() {
+        let (tmp, mut s) = service();
+        let mut app = app(&mut s);
+        let real = tmp.path().join("dotfiles.toml");
+        std::fs::write(&real, "").unwrap();
+        let link = tmp.path().join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = ConfigPath {
+            path: Some(link),
+            explicit: false,
+        };
+        let edited = press_with_config(
+            &mut app,
+            &mut s,
+            &mut Keymap::default(),
+            ",,",
+            &path,
+            writes("[ui]\ntheme = \"terminal\"\n"),
+        );
+        // An editor that saves by renaming can't replace the link.
+        assert_eq!(edited.config_edits, std::slice::from_ref(&real));
+        assert!(
+            std::fs::symlink_metadata(tmp.path().join("config.toml"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(app.options.theme.name, "terminal");
     }
 
@@ -718,6 +784,8 @@ mod tests {
             &path,
             Box::new(|_| panic!("not yet")),
         );
+        app.search = crate::tui::input::Input::new("e");
+        app.reload(&mut s).unwrap();
         let selected = app.selected().unwrap().id;
         let cursor = app.list_cursor;
         let edited = press_with_config(
@@ -729,6 +797,7 @@ mod tests {
             writes("[general]\neditor = \"myed\"\n"),
         );
         assert_eq!(app.view, crate::service::View::All);
+        assert_eq!(app.search.text(), "e");
         assert_eq!(app.selected().unwrap().id, selected);
         assert_eq!(app.list_cursor, cursor);
         assert!(app.show_done && app.group && app.show_tags);

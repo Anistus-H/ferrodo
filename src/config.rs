@@ -604,16 +604,24 @@ impl Checker {
                 return;
             }
         };
-        let ctrl_c = [KeyPress {
+        let ctrl_c = KeyPress {
             code: KeyCode::Char('c'),
             ctrl: true,
             alt: false,
-        }];
+        };
         let mut sequences: Vec<Sequence> = Vec::new();
         for (offset, text) in texts {
             match parse_sequence(text) {
-                Ok(sequence) if sequence == ctrl_c => {
+                Ok(sequence) if sequence.contains(&ctrl_c) => {
                     self.report(offset, "ctrl-c always quits and can't be bound".to_string());
+                }
+                // The TUI waits for one more key after the first, no more.
+                Ok(sequence) if sequence.len() > 2 => {
+                    let count = sequence.len();
+                    self.report(
+                        offset,
+                        format!("{text:?} has {count} keys; a sequence can have at most two"),
+                    );
                 }
                 Ok(sequence) if !sequences.contains(&sequence) => sequences.push(sequence),
                 Ok(_) => {}
@@ -1521,8 +1529,8 @@ mod tests {
             ["2:1: unknown action \"move_dwn\" in [keys] (did you mean \"move_down\"?)"]
         );
         assert_eq!(
-            problems("[keys]\nquit = [\"q\", \"foo\"]"),
-            ["2:14: \"foo\" is not a key"]
+            problems("[keys]\nquit = [\"q\", \"ctrl-foo\"]"),
+            ["2:14: \"ctrl-foo\" is not a key"]
         );
         assert_eq!(
             problems("[keys]\nquit = 1"),
@@ -1531,6 +1539,33 @@ mod tests {
         assert_eq!(
             problems("[keys]\nquit = [\"ctrl-c\"]"),
             ["2:9: ctrl-c always quits and can't be bound"]
+        );
+        // Part of a sequence, it would quit before the rest is pressed.
+        assert_eq!(
+            problems("[keys]\nquit = [\"ctrl-c x\"]"),
+            ["2:9: ctrl-c always quits and can't be bound"]
+        );
+    }
+
+    #[test]
+    fn sequences_have_at_most_two_keys() {
+        assert_eq!(
+            problems("[keys]\nquit = \"z z z\""),
+            ["2:8: \"z z z\" has 3 keys; a sequence can have at most two"]
+        );
+    }
+
+    #[test]
+    fn keys_written_together_get_a_hint() {
+        assert_eq!(
+            problems("[keys]\ndelete = [\"dd\"]"),
+            ["2:11: \"dd\" is not a key (keys pressed in a row are separated by spaces: \"d d\")"]
+        );
+        assert_eq!(
+            problems("[keys]\nquit = \"foo\""),
+            [
+                "2:8: \"foo\" is not a key (keys pressed in a row are separated by spaces: \"f o o\")"
+            ]
         );
     }
 }
