@@ -2,11 +2,13 @@
 //! the service when data must be read again.
 
 mod changes;
+mod search;
 
 use crate::error::Result;
 use crate::service::{TaskService, View};
 use crate::tui::action::{Action, Effect};
 use crate::tui::app::{App, ListLine, Message, Mode, Pane, PickKind, SideItem};
+use crate::tui::input::Input;
 
 /// The views `1`…`5` open.
 const NUMBERED: [View; 5] = [
@@ -92,9 +94,15 @@ pub(crate) fn update(
             app.size = (width, height);
             app.layout();
         }
-        // Search comes in the next commit.
-        Action::Search | Action::ClearSearch => {}
-        Action::InputKey(_) if app.mode == Mode::Search => {}
+        Action::Search => app.mode = Mode::Search,
+        Action::ClearSearch => {
+            if !app.search.text().is_empty() {
+                search::clear_search(app, service)?;
+            }
+        }
+        Action::InputKey(key) if app.mode == Mode::Search => {
+            search::search_key(app, key, service)?;
+        }
         Action::ToggleDone
         | Action::Add
         | Action::AddSubtask
@@ -324,6 +332,9 @@ fn open_view(app: &mut App, view: View, service: &mut TaskService) -> Result<()>
     app.list_cursor = 0;
     app.list_offset = 0;
     app.detail_scroll = 0;
+    // A search belongs to the view it was typed in.
+    app.search = Input::default();
+    app.search_error = None;
     // Forget the old selection so the reload starts at the top.
     app.rows.clear();
     app.rebuild_lines();

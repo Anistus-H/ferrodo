@@ -50,7 +50,6 @@ pub(crate) enum ConfirmKind {
 }
 
 /// What keys currently do (spec §13.3).
-#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Normal,
@@ -153,7 +152,6 @@ pub(crate) struct Options {
 }
 
 /// Everything the screen shows.
-#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
 #[derive(Debug)]
 pub(crate) struct App {
     pub view: View,
@@ -363,6 +361,27 @@ impl App {
         }
     }
 
+    /// The filter for the view's rows: the search, with `is:all` when `.`
+    /// adds the view's done tasks and the search doesn't say `is:` itself.
+    pub(crate) fn filter(&self) -> String {
+        let query = self.search.text().trim();
+        let has_is = query.split_whitespace().any(|word| {
+            word.get(..3)
+                .is_some_and(|key| key.eq_ignore_ascii_case("is:"))
+        });
+        if self.adds_done() && !has_is {
+            format!("{query} is:all").trim_start().to_string()
+        } else {
+            query.to_string()
+        }
+    }
+
+    /// Whether `.` adds the view's own done tasks (`is:all`). In Today it
+    /// adds the ones completed today instead, from the Done view.
+    fn adds_done(&self) -> bool {
+        self.show_done && !matches!(self.view, View::Done | View::Today)
+    }
+
     /// Reads the view's rows and the sidebar's counts again. The selection
     /// stays on the same task, or moves to the nearest row if it is gone.
     ///
@@ -380,12 +399,25 @@ impl App {
         // `.` adds done tasks: in Today, every one completed today (from the
         // Done view); elsewhere, the view's own done tasks (`is:all`).
         let today_done = self.show_done && self.view == View::Today;
-        let adds_done = self.show_done && self.view != View::Done && !today_done;
-        let mut requests = vec![(self.view.clone(), if adds_done { "is:all" } else { "" })];
+        let adds_done = self.adds_done();
+        let filter = self.filter();
+        let query = self.search.text().trim().to_string();
+        let mut requests = vec![(self.view.clone(), filter.as_str())];
         if today_done {
-            requests.push((View::Done, ""));
+            requests.push((View::Done, query.as_str()));
         }
-        let (results, overview) = service.views_with_overview(&requests)?;
+        let (results, overview) = match service.views_with_overview(&requests) {
+            Ok(found) => found,
+            // A search that doesn't parse yet keeps the last good rows.
+            Err(err @ (Error::InvalidToken { .. } | Error::MultipleTokens { .. }))
+                if !query.is_empty() =>
+            {
+                self.search_error = Some(err.to_string());
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+        self.search_error = None;
         let mut results = results.into_iter();
         let mut rows = results.next().unwrap_or_default();
         if let Some(done) = results.next() {
