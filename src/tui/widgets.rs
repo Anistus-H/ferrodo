@@ -127,10 +127,11 @@ fn list_title(app: &App) -> String {
     }
 }
 
-/// A `w` × `h` rectangle in the middle of `area` (smaller if it must be).
+/// A `w` × `h` rectangle in the middle of `area` (smaller if it must be;
+/// it may cover the whole area).
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width.saturating_sub(2));
-    let h = h.min(area.height.saturating_sub(2));
+    let w = w.min(area.width);
+    let h = h.min(area.height);
     Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -316,6 +317,16 @@ mod tests {
     }
 
     #[test]
+    fn help_shows_every_key_at_80x24() {
+        let (_tmp, mut s, mut app) = with_fixture(80, 24);
+        act(&mut app, &mut s, &[Action::Help]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("move down"), "{screen}");
+        assert!(screen.contains("quit"), "{screen}");
+    }
+
+    #[test]
     fn project_picker_100x24() {
         let (_tmp, mut s, mut app) = with_fixture(100, 24);
         act(
@@ -431,6 +442,53 @@ mod tests {
         let shown = (0..30).map(|y| row(&terminal, y)).collect::<String>();
         assert!(shown.contains(r"a\u{1b}[31mb"), "{shown}");
         assert!(shown.contains(r"c\u{d}d"), "{shown}");
+    }
+
+    /// Spec §15.4 (as decided 2027-01-01): at 10,000 tasks a reload takes
+    /// under 50 ms, and a key plus the redraw under 16 ms, grouped or not.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "timing: cargo test --release --lib tui_is_fast_enough -- --nocapture"
+    )]
+    fn tui_is_fast_enough() {
+        use std::time::{Duration, Instant};
+        let (_tmp, mut s) = service();
+        seed_10k(&mut s);
+        let mut app = app_sized(&mut s, options(), 160, 50);
+        act(&mut app, &mut s, &[Action::OpenView(3)]);
+        let best = |n: usize, run: &mut dyn FnMut()| {
+            (0..n)
+                .map(|_| {
+                    let start = Instant::now();
+                    run();
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let reload = best(3, &mut || app.reload(&mut s).unwrap());
+        eprintln!("reload: {reload:?}");
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        let mut key_and_draw = |app: &mut App, s: &mut TaskService| {
+            best(5, &mut || {
+                update(app, Action::MoveDown, s).unwrap();
+                terminal
+                    .draw(|frame| render(app, &Keymap::default(), frame))
+                    .unwrap();
+            })
+        };
+        let plain = key_and_draw(&mut app, &mut s);
+        act(
+            &mut app,
+            &mut s,
+            &[Action::GroupByProject, Action::ShowDone],
+        );
+        let grouped = key_and_draw(&mut app, &mut s);
+        eprintln!("key + draw: {plain:?}, grouped with done: {grouped:?}");
+        assert!(reload < Duration::from_millis(50), "reload {reload:?}");
+        assert!(plain < Duration::from_millis(16), "key + draw {plain:?}");
+        assert!(grouped < Duration::from_millis(16), "grouped {grouped:?}");
     }
 
     #[test]

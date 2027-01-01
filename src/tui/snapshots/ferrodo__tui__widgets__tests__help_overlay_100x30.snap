@@ -11,7 +11,7 @@ expression: draw(&app).backend()
 "│ PROJECTS           │││  g g  home       top                               │                      │"
 "│   home           1 │││  G end           bottom                            │                      │"
 "│   travel         1 │││  ctrl-d          half a page down                  │                      │"
-"│   work           2 │││  ctrl-u          half a page up                    │                      │"
+"│   work           3 │││  ctrl-u          half a page up                    │                      │"
 "│ TAGS               │││  h ←             pane to the left                  │                      │"
 "│   +backend       1 │││  l →             pane to the right                 │                      │"
 "│   +trip          1 │││  tab             next pane                         │                      │"

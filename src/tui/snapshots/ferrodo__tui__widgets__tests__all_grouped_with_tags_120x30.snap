@@ -11,7 +11,7 @@ expression: draw(&app).backend()
 "│ PROJECTS           ││                                                          ││ Due       Oct 04 (5 days overdue)  │"
 "│   home           1 ││ work (2)                                                 ││ Priority  high                     │"
 "│   travel         1 ││▌● ○ Fix login bug                       +backend  Oct 04 ││                                    │"
-"│   work           2 ││   ○ Write tests 1/2                                today ││ Notes                              │"
+"│   work           3 ││   ○ Write tests 1/2                                today ││ Notes                              │"
 "│ TAGS               ││   ├ ✓ unit                                               ││ none · n to write some             │"
 "│   +backend       1 ││   └ ○ integration                                 Oct 15 ││                                    │"
 "│   +trip          1 ││                                                          ││                                    │"

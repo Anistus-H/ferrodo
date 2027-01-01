@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{self, Event};
-use signal_hook::consts::{SIGHUP, SIGTERM};
+use ratatui::crossterm::{cursor, execute};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
 use crate::error::{Error, Result};
 use crate::service::TaskService;
@@ -32,24 +33,33 @@ const TICK: Duration = Duration::from_millis(250);
 enum Outcome {
     /// `q` or `ctrl-c`.
     Quit,
-    /// SIGTERM or SIGHUP, with its number.
+    /// One of [`STOP_SIGNALS`], with its number.
     Signal(i32),
 }
 
 /// Restores the terminal when dropped, so every way out of [`run`] —
-/// quitting, an error, a signal — leaves the terminal usable.
+/// quitting, an error, a signal — leaves the terminal usable: normal mode,
+/// the main screen, the cursor shown. Never panics (the terminal may be
+/// gone after a hangup).
 struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        ratatui::restore();
+        let _ = ratatui::try_restore();
+        let _ = execute!(io::stdout(), cursor::Show);
     }
 }
 
+/// The signals that end the TUI cleanly (spec §13.4 names SIGTERM and
+/// SIGHUP; SIGINT and SIGQUIT sent with `kill` would otherwise leave the
+/// terminal in raw mode).
+const STOP_SIGNALS: [i32; 4] = [SIGTERM, SIGHUP, SIGINT, SIGQUIT];
+
 /// Runs the TUI until the user quits. Takes over the terminal (alternate
 /// screen, raw mode) and gives it back on every exit; a panic restores it
-/// too (ratatui's panic hook, which then runs fdo's crash report). SIGTERM
-/// and SIGHUP restore it and exit with 128 + the signal number.
+/// too (ratatui's panic hook, which then runs fdo's crash report). SIGTERM,
+/// SIGHUP, SIGINT and SIGQUIT restore it and exit with 128 + the signal
+/// number.
 ///
 /// # Errors
 ///
@@ -59,12 +69,14 @@ pub(crate) fn run(service: &mut TaskService, options: Options) -> Result<()> {
         let context = context.to_string();
         move |source| Error::Io { context, source }
     };
-    let term = Arc::new(AtomicBool::new(false));
-    let hangup = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(SIGTERM, Arc::clone(&term))
-        .map_err(io_error("cannot watch for SIGTERM"))?;
-    signal_hook::flag::register(SIGHUP, Arc::clone(&hangup))
-        .map_err(io_error("cannot watch for SIGHUP"))?;
+    let flags: Vec<(i32, Arc<AtomicBool>)> = STOP_SIGNALS
+        .iter()
+        .map(|&signal| (signal, Arc::new(AtomicBool::new(false))))
+        .collect();
+    for (signal, flag) in &flags {
+        signal_hook::flag::register(*signal, Arc::clone(flag))
+            .map_err(io_error("cannot watch for signals"))?;
+    }
 
     let mut terminal = ratatui::try_init().map_err(io_error("cannot set up the terminal"))?;
     let restore = Restore;
@@ -90,13 +102,10 @@ pub(crate) fn run(service: &mut TaskService, options: Options) -> Result<()> {
             }
         },
         &|| {
-            if term.load(Ordering::Relaxed) {
-                Some(SIGTERM)
-            } else if hangup.load(Ordering::Relaxed) {
-                Some(SIGHUP)
-            } else {
-                None
-            }
+            flags
+                .iter()
+                .find(|(_, flag)| flag.load(Ordering::Relaxed))
+                .map(|(signal, _)| *signal)
         },
     )?;
     drop(restore);

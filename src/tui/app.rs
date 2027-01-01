@@ -2,7 +2,7 @@
 //! counts, the selection, which panes show, and the session toggles.
 //! Rendering reads it; only `update` changes it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -138,6 +138,11 @@ pub(crate) struct App {
     pub options: Options,
     /// The database's data version at the last reload.
     pub data_version: i64,
+    /// The task list's lines, rebuilt when the rows, folding or grouping
+    /// change (see [`App::rebuild_lines`]).
+    lines: Vec<ListLine>,
+    /// The task lines among them, as `(row, subtask)`.
+    task_lines: Vec<(usize, Option<usize>)>,
 }
 
 impl App {
@@ -175,6 +180,8 @@ impl App {
             today: service.today(),
             options,
             data_version: 0,
+            lines: Vec::new(),
+            task_lines: Vec::new(),
         };
         app.layout();
         app.reload(service)?;
@@ -219,7 +226,9 @@ impl App {
         let [main, status] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(status_height)]).areas(screen);
         let panes = self.panes();
-        let detail_width = (self.size.0 * 32 / 100).clamp(30, 52);
+        // In u32: 32 × the width would overflow u16 from 2048 columns.
+        let detail_width =
+            u16::try_from((u32::from(self.size.0) * 32 / 100).clamp(30, 52)).unwrap_or(52);
         let constraints = panes.iter().map(|pane| match pane {
             Pane::Sidebar => Constraint::Length(SIDEBAR_WIDTH),
             Pane::List => Constraint::Min(20),
@@ -293,18 +302,28 @@ impl App {
         };
         self.data_version = service.data_version()?;
         self.today = service.today();
-        let adds_done = self.show_done && self.view != View::Done;
-        let mut rows = service.view(&self.view, if adds_done { "is:all" } else { "" })?;
-        if adds_done {
-            if self.view == View::Today {
-                let (tz, today) = (&self.options.tz, self.today);
-                rows.retain(|row| {
-                    row.task
+        // `.` adds done tasks: in Today, every one completed today (from the
+        // Done view); elsewhere, the view's own done tasks (`is:all`).
+        let today_done = self.show_done && self.view == View::Today;
+        let adds_done = self.show_done && self.view != View::Done && !today_done;
+        let mut requests = vec![(self.view.clone(), if adds_done { "is:all" } else { "" })];
+        if today_done {
+            requests.push((View::Done, ""));
+        }
+        let (results, overview) = service.views_with_overview(&requests)?;
+        let mut results = results.into_iter();
+        let mut rows = results.next().unwrap_or_default();
+        if let Some(done) = results.next() {
+            let (tz, today) = (&self.options.tz, self.today);
+            rows.extend(done.into_iter().filter(|row| {
+                !row.context
+                    && row
+                        .task
                         .status
                         .completed_at()
-                        .is_none_or(|at| at.to_zoned_datetime(tz.clone()).date() == today)
-                });
-            }
+                        .is_some_and(|at| at.to_zoned_datetime(tz.clone()).date() == today)
+            }));
+        } else if adds_done {
             // Open rows keep the view's order; done ones follow, newest first.
             let (open, mut done): (Vec<_>, Vec<_>) =
                 rows.into_iter().partition(|row| !is_added_done(row));
@@ -312,16 +331,19 @@ impl App {
             rows = open.into_iter().chain(done).collect();
         }
         self.rows = rows;
-        self.overview = service.overview()?;
+        self.overview = overview;
+        self.rebuild_lines();
 
-        let tasks = self.task_lines();
         self.list_cursor = selected
             .and_then(|id| {
-                tasks
+                self.task_lines
                     .iter()
                     .position(|&(row, sub)| self.task_at(row, sub).id == id)
             })
-            .unwrap_or_else(|| self.list_cursor.min(tasks.len().saturating_sub(1)));
+            .unwrap_or_else(|| {
+                self.list_cursor
+                    .min(self.task_lines.len().saturating_sub(1))
+            });
         let items = self.side_items();
         self.side_cursor = side_view
             .and_then(|view| {
@@ -371,25 +393,27 @@ impl App {
         self.group && !matches!(self.view, View::Project(_))
     }
 
-    /// The task list's lines: headings (project groups, Upcoming days, the
-    /// done tasks), the gaps before them, and the tasks with their subtasks
-    /// unless folded.
-    pub(crate) fn lines(&self) -> Vec<ListLine> {
+    /// Works out the task list's lines again: headings (project groups,
+    /// Upcoming days, the done tasks), the gaps before them, and the tasks
+    /// with their subtasks unless folded. Call it after changing the rows,
+    /// the folding or the grouping.
+    pub(crate) fn rebuild_lines(&mut self) {
         let grouped = self.grouped();
+        let keys: Vec<(bool, String)> = self.rows.iter().map(group_key).collect();
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        let mut sizes: HashMap<&(bool, String), usize> = HashMap::new();
         if grouped {
-            order.sort_by_key(|&i| group_key(&self.rows[i]));
+            order.sort_by(|&a, &b| keys[a].cmp(&keys[b]));
+            for key in &keys {
+                *sizes.entry(key).or_insert(0) += 1;
+            }
         }
         let mut lines = Vec::new();
         let mut last: Option<String> = None;
         for &i in &order {
             let row = &self.rows[i];
             let heading = if grouped {
-                let key = group_key(row);
-                let size = order
-                    .iter()
-                    .filter(|&&j| group_key(&self.rows[j]) == key)
-                    .count();
+                let size = sizes.get(&keys[i]).copied().unwrap_or(0);
                 Some(match &row.task.project {
                     Some(p) => (format!("{} ({size})", p.name), HeadingKind::Project),
                     None => (format!("no project ({size})"), HeadingKind::NoProject),
@@ -421,22 +445,28 @@ impl App {
                 }));
             }
         }
-        lines
+        self.task_lines = lines
+            .iter()
+            .filter_map(|line| match line {
+                ListLine::Task { row, sub } => Some((*row, *sub)),
+                _ => None,
+            })
+            .collect();
+        self.lines = lines;
+    }
+
+    /// The task list's lines (see [`App::rebuild_lines`]).
+    pub(crate) fn lines(&self) -> &[ListLine] {
+        &self.lines
     }
 
     /// The task lines in order, as `(row, subtask)`.
-    pub(crate) fn task_lines(&self) -> Vec<(usize, Option<usize>)> {
-        self.lines()
-            .into_iter()
-            .filter_map(|line| match line {
-                ListLine::Task { row, sub } => Some((row, sub)),
-                _ => None,
-            })
-            .collect()
+    pub(crate) fn task_lines(&self) -> &[(usize, Option<usize>)] {
+        &self.task_lines
     }
 
     pub(crate) fn task_line_count(&self) -> usize {
-        self.task_lines().len()
+        self.task_lines.len()
     }
 
     /// The task a line shows.
@@ -447,8 +477,9 @@ impl App {
 
     /// The task under the cursor.
     pub(crate) fn selected(&self) -> Option<&Task> {
-        let (row, sub) = *self.task_lines().get(self.list_cursor)?;
-        Some(self.task_at(row, sub))
+        let (row, sub) = *self.task_lines.get(self.list_cursor)?;
+        let row = self.rows.get(row)?;
+        sub.map_or(Some(&row.task), |j| row.subtasks.get(j))
     }
 
     /// For the list's title: the open tasks matching the view (as the CLI
@@ -553,9 +584,9 @@ pub(crate) mod fixture {
 
     pub(crate) fn headings(app: &App) -> Vec<String> {
         app.lines()
-            .into_iter()
+            .iter()
             .filter_map(|line| match line {
-                ListLine::Heading(text, _) => Some(text),
+                ListLine::Heading(text, _) => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -609,12 +640,20 @@ mod tests {
             SideItem::Heading("Projects"),
             SideItem::View(project("home"), Some(1)),
             SideItem::View(project("travel"), Some(1)),
-            SideItem::View(project("work"), Some(2)),
+            // 1, 2 and 2's open subtask 4.
+            SideItem::View(project("work"), Some(3)),
             SideItem::Heading("Tags"),
             SideItem::View(tag("backend"), Some(1)),
             SideItem::View(tag("trip"), Some(1)),
         ];
         assert_eq!(app.side_items(), expected);
+    }
+
+    #[test]
+    fn a_very_wide_terminal_lays_out() {
+        let (_tmp, mut s) = service();
+        let app = App::new(&mut s, options(), (3000, 50)).unwrap();
+        assert_eq!(app.areas.detail.unwrap().width, 52);
     }
 
     #[test]
@@ -641,23 +680,43 @@ mod tests {
     }
 
     #[test]
-    fn show_done_in_today_adds_only_tasks_completed_today() {
+    fn show_done_in_today_adds_every_task_completed_today() {
         let (_tmp, mut s) = service();
         fixture(&mut s);
         let mut app = app(&mut s);
         app.show_done = true;
         app.reload(&mut s).unwrap();
-        // 9 is done and was due before today, but was completed yesterday.
-        // 6 has no due date, so Today's own rule leaves it out.
-        assert_eq!(task_ids(&app), [1, 2, 3, 4]);
+        // 6 was completed today (it has no due date); 9 was completed
+        // yesterday.
+        assert_eq!(task_ids(&app), [1, 2, 3, 4, 6]);
+        assert_eq!(headings(&app), ["done"]);
         let mut due_done = by_short_id(&mut s, 9).unwrap();
         due_done.status = Status::Done {
             completed_at: ts("2026-10-09T08:00:00Z"),
         };
         save(&mut s, &due_done);
         app.reload(&mut s).unwrap();
-        assert_eq!(task_ids(&app), [1, 2, 3, 4, 9]);
-        assert_eq!(app.counts(), (2, 1));
+        // Newest first: 6 at 10:00, 9 at 08:00.
+        assert_eq!(task_ids(&app), [1, 2, 3, 4, 6, 9]);
+        assert_eq!(app.counts(), (2, 2));
+    }
+
+    #[test]
+    fn show_done_in_today_skips_parents_of_old_done_subtasks() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        add(&mut s, "Side project");
+        add_under(&mut s, "old part due:2026-10-01", 10).unwrap();
+        s.complete(&ids(&[11]), false).unwrap();
+        let mut old = by_short_id(&mut s, 11).unwrap();
+        old.status = Status::Done {
+            completed_at: ts("2026-10-05T10:00:00Z"),
+        };
+        save(&mut s, &old);
+        let mut app = app(&mut s);
+        app.show_done = true;
+        app.reload(&mut s).unwrap();
+        assert_eq!(task_ids(&app), [1, 2, 3, 4, 6]);
     }
 
     #[test]
@@ -706,6 +765,7 @@ mod tests {
         let mut app = app(&mut s);
         let parent = by_short_id(&mut s, 2).unwrap();
         app.folded.insert(parent.id);
+        app.rebuild_lines();
         assert_eq!(task_ids(&app), [1, 2]);
     }
 

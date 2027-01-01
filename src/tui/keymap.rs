@@ -12,14 +12,15 @@ use crate::tui::app::Mode;
 const SEQUENCE_WAIT: Duration = Duration::from_secs(1);
 
 /// A key as the table compares it: shift is part of the character itself
-/// (`G`), so it is dropped for characters.
+/// (`G`) and of `BackTab`, so it is dropped for those.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Key(KeyCode, KeyModifiers);
 
 impl Key {
     fn of(event: KeyEvent) -> Self {
         let mods = match event.code {
-            KeyCode::Char(_) => event.modifiers - KeyModifiers::SHIFT,
+            // Shift is part of the key itself: `G`, and BackTab (shift-tab).
+            KeyCode::Char(_) | KeyCode::BackTab => event.modifiers - KeyModifiers::SHIFT,
             _ => event.modifiers,
         };
         Self(event.code, mods)
@@ -362,6 +363,11 @@ mod tests {
             (key(KeyCode::Right), Action::FocusRight),
             (key(KeyCode::Tab), Action::FocusNext),
             (key(KeyCode::BackTab), Action::FocusPrev),
+            // Terminals send shift-tab as BackTab with the shift flag set.
+            (
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+                Action::FocusPrev,
+            ),
             (key(KeyCode::Enter), Action::Select),
             (ch('1'), Action::OpenView(0)),
             (ch('3'), Action::OpenView(2)),

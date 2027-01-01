@@ -69,7 +69,9 @@ pub(crate) fn update(
         Action::Help => app.mode = Mode::Help,
         Action::Quit => effects.push(Effect::Quit),
         Action::Tick => {
-            if service.data_version()? != app.data_version {
+            // Another process wrote, or midnight passed (Today, "today" and
+            // overdue all depend on the date).
+            if service.data_version()? != app.data_version || service.today() != app.today {
                 app.reload(service)?;
             }
         }
@@ -134,7 +136,10 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
             }
         }
         Action::GroupByProject => {
-            keep_selection(app, |app| app.group = !app.group);
+            keep_selection(app, |app| {
+                app.group = !app.group;
+                app.rebuild_lines();
+            });
             let message = if !app.group {
                 "ungrouped"
             } else if matches!(app.view, View::Project(_)) {
@@ -261,6 +266,7 @@ fn select(app: &mut App, service: &mut TaskService) -> Result<()> {
             {
                 app.folded.insert(id);
             }
+            app.rebuild_lines();
         }
         Pane::Detail => {}
     }
@@ -275,6 +281,7 @@ fn open_view(app: &mut App, view: View, service: &mut TaskService) -> Result<()>
     app.detail_scroll = 0;
     // Forget the old selection so the reload starts at the top.
     app.rows.clear();
+    app.rebuild_lines();
     app.reload(service)?;
     if let Some(i) = app
         .side_items()
@@ -310,8 +317,8 @@ fn keep_selection(app: &mut App, change: impl FnOnce(&mut App)) {
 /// Scrolls the list so the cursor's line is on screen, with the heading
 /// right above it when there is one.
 fn scroll_into_view(app: &mut App) {
-    let lines = app.lines();
     let height = app.list_height().max(1);
+    let lines = app.lines();
     let Some(at) = lines
         .iter()
         .enumerate()
@@ -322,15 +329,16 @@ fn scroll_into_view(app: &mut App) {
         app.list_offset = 0;
         return;
     };
-    if at < app.list_offset {
-        app.list_offset = at;
+    let mut offset = app.list_offset;
+    if at < offset {
+        offset = at;
         if at > 0 && matches!(lines[at - 1], ListLine::Heading(..)) {
-            app.list_offset = at - 1;
+            offset = at - 1;
         }
-    } else if at >= app.list_offset + height {
-        app.list_offset = at + 1 - height;
+    } else if at >= offset + height {
+        offset = at + 1 - height;
     }
-    app.list_offset = app.list_offset.min(lines.len().saturating_sub(height));
+    app.list_offset = offset.min(lines.len().saturating_sub(height));
 }
 
 #[cfg(test)]
@@ -621,7 +629,7 @@ mod tests {
             &mut s,
             &[Action::PickerInput('W'), Action::PickerInput('o')],
         );
-        assert_eq!(app.picker_items(), [(project("work"), 2)]);
+        assert_eq!(app.picker_items(), [(project("work"), 3)]);
         run(&mut app, &mut s, &[Action::PickerOpen]);
         assert_eq!(app.view, project("work"));
         assert_eq!((app.mode, app.focus), (Mode::Normal, Pane::List));
@@ -696,10 +704,46 @@ mod tests {
         assert_eq!(task_ids(&app), [1, 2, 3, 4, 10]);
     }
 
+    /// A clock the test can move forward.
+    #[derive(Debug, Clone)]
+    struct MovingClock(std::sync::Arc<std::sync::Mutex<jiff::Timestamp>>);
+
+    impl crate::clock::Clock for MovingClock {
+        fn now(&self) -> jiff::Timestamp {
+            *self.0.lock().unwrap()
+        }
+        fn today(&self) -> jiff::civil::Date {
+            self.now().to_zoned_datetime(TimeZone::UTC).date()
+        }
+        fn moment(&self) -> crate::clock::Moment {
+            crate::clock::Moment {
+                now: self.now(),
+                today: self.today(),
+            }
+        }
+    }
+
+    #[test]
+    fn tick_reloads_when_the_day_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(&tmp.path().join("ferrodo.db")).unwrap();
+        let clock = MovingClock(std::sync::Arc::new(std::sync::Mutex::new(now())));
+        let mut s = TaskService::new(store, Box::new(clock.clone()), Settings::default());
+        add(&mut s, "Today's task due:today");
+        add(&mut s, "Tomorrow's task due:tomorrow");
+        let mut app = app(&mut s);
+        assert_eq!(task_ids(&app), [1]);
+        *clock.0.lock().unwrap() = ts("2026-10-10T00:00:05Z");
+        run(&mut app, &mut s, &[Action::Tick]);
+        assert_eq!(app.today, d("2026-10-10"));
+        assert_eq!(task_ids(&app), [1, 2]);
+    }
+
     #[test]
     fn tick_without_changes_does_not_reload() {
         let (_tmp, mut s, mut app) = ready();
         app.rows.clear();
+        app.rebuild_lines();
         run(&mut app, &mut s, &[Action::Tick]);
         assert!(app.rows.is_empty(), "reloaded without a change");
     }
