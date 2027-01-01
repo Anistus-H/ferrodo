@@ -4,7 +4,7 @@
 use crate::error::Result;
 use crate::service::{TaskService, View};
 use crate::tui::action::{Action, Effect};
-use crate::tui::app::{App, ListLine, Mode, Pane, PickKind, SideItem};
+use crate::tui::app::{App, ListLine, Message, Mode, Pane, PickKind, SideItem};
 
 /// The views `1`…`5` open.
 const NUMBERED: [View; 5] = [
@@ -85,6 +85,21 @@ pub(crate) fn update(
             app.size = (width, height);
             app.layout();
         }
+        // Changing tasks and search come in the next commits.
+        Action::ToggleDone
+        | Action::Add
+        | Action::AddSubtask
+        | Action::Edit
+        | Action::EditNotes
+        | Action::Delete
+        | Action::CyclePriority
+        | Action::Indent
+        | Action::Outdent
+        | Action::Undo
+        | Action::Search
+        | Action::ClearSearch
+        | Action::InputKey(_)
+        | Action::ConfirmYes => {}
     }
     scroll_into_view(app);
     Ok(effects)
@@ -127,18 +142,15 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
     match action {
         Action::ShowDone => {
             if app.view == View::Done {
-                app.message = Some("the Done view already shows done tasks".to_string());
+                app.message = Some(Message::info("the Done view already shows done tasks"));
             } else {
                 app.show_done = !app.show_done;
                 app.reload(service)?;
-                app.message = Some(
-                    if app.show_done {
-                        "showing done tasks · . to hide"
-                    } else {
-                        "done tasks hidden"
-                    }
-                    .to_string(),
-                );
+                app.message = Some(Message::info(if app.show_done {
+                    "showing done tasks · . to hide"
+                } else {
+                    "done tasks hidden"
+                }));
             }
         }
         Action::GroupByProject => {
@@ -153,7 +165,7 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
             } else {
                 "grouped by project · o to ungroup"
             };
-            app.message = Some(message.to_string());
+            app.message = Some(Message::info(message));
         }
         Action::ShowTags => {
             app.show_tags = !app.show_tags;
@@ -162,7 +174,7 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
             } else {
                 "tags hidden"
             };
-            app.message = Some(message.to_string());
+            app.message = Some(Message::info(message));
         }
         _ => {}
     }
@@ -376,8 +388,12 @@ mod tests {
     use crate::service::test_support::*;
     use crate::store::Store;
     use crate::tui::app::fixture::*;
-    use crate::tui::app::{Mode, Pane, PickKind};
+    use crate::tui::app::{Message, Mode, Pane, PickKind};
     use jiff::tz::TimeZone;
+
+    fn message(app: &App) -> Option<&str> {
+        app.message.as_ref().map(|m| m.text.as_str())
+    }
 
     fn ready() -> (tempfile::TempDir, TaskService, App) {
         let (tmp, mut s) = service();
@@ -547,13 +563,10 @@ mod tests {
         assert!(app.show_done);
         assert_eq!(task_ids(&app), [5, 6, 9]);
         assert_eq!(cursor_id(&app), 5);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("showing done tasks · . to hide")
-        );
+        assert_eq!(message(&app), Some("showing done tasks · . to hide"));
         run(&mut app, &mut s, &[Action::ShowDone]);
         assert_eq!(task_ids(&app), [5]);
-        assert_eq!(app.message.as_deref(), Some("done tasks hidden"));
+        assert_eq!(message(&app), Some("done tasks hidden"));
     }
 
     #[test]
@@ -562,7 +575,7 @@ mod tests {
         run(&mut app, &mut s, &[Action::OpenView(4), Action::ShowDone]);
         assert!(!app.show_done);
         assert_eq!(
-            app.message.as_deref(),
+            message(&app),
             Some("the Done view already shows done tasks")
         );
     }
@@ -575,12 +588,9 @@ mod tests {
         run(&mut app, &mut s, &[Action::GroupByProject]);
         assert!(app.grouped());
         assert_eq!(cursor_id(&app), 5);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("grouped by project · o to ungroup")
-        );
+        assert_eq!(message(&app), Some("grouped by project · o to ungroup"));
         run(&mut app, &mut s, &[Action::GroupByProject]);
-        assert_eq!(app.message.as_deref(), Some("ungrouped"));
+        assert_eq!(message(&app), Some("ungrouped"));
     }
 
     #[test]
@@ -590,7 +600,7 @@ mod tests {
         app.reload(&mut s).unwrap();
         run(&mut app, &mut s, &[Action::GroupByProject]);
         assert_eq!(
-            app.message.as_deref(),
+            message(&app),
             Some("grouped by project (no effect inside a project)")
         );
     }
@@ -600,17 +610,17 @@ mod tests {
         let (_tmp, mut s, mut app) = ready();
         run(&mut app, &mut s, &[Action::ShowTags]);
         assert!(app.show_tags);
-        assert_eq!(app.message.as_deref(), Some("tags shown · t to hide"));
+        assert_eq!(message(&app), Some("tags shown · t to hide"));
         run(&mut app, &mut s, &[Action::ShowTags]);
-        assert_eq!(app.message.as_deref(), Some("tags hidden"));
+        assert_eq!(message(&app), Some("tags hidden"));
     }
 
     #[test]
     fn actions_clear_the_message_but_ticks_do_not() {
         let (_tmp, mut s, mut app) = ready();
-        app.message = Some("hello".to_string());
+        app.message = Some(Message::info("hello"));
         run(&mut app, &mut s, &[Action::Tick]);
-        assert_eq!(app.message.as_deref(), Some("hello"));
+        assert_eq!(message(&app), Some("hello"));
         run(&mut app, &mut s, &[Action::MoveDown]);
         assert_eq!(app.message, None);
     }

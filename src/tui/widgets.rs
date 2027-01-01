@@ -65,7 +65,9 @@ pub(crate) fn render(app: &App, keymap: &Keymap, frame: &mut Frame) {
     match app.mode {
         Mode::Help => help::render(app, keymap, frame, screen),
         Mode::Picker(kind) => picker::render(app, kind, frame, screen),
-        Mode::Normal => {}
+        // The box, the confirmation and the search line are drawn from a
+        // later commit.
+        Mode::Normal | Mode::Input(_) | Mode::Search | Mode::Confirm(_) => {}
     }
 }
 
@@ -317,13 +319,18 @@ mod tests {
     }
 
     #[test]
-    fn help_shows_every_key_at_80x24() {
+    fn help_reaches_every_key_at_80x24() {
         let (_tmp, mut s, mut app) = with_fixture(80, 24);
         act(&mut app, &mut s, &[Action::Help]);
-        let terminal = draw(&app);
-        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
-        assert!(screen.contains("move down"), "{screen}");
-        assert!(screen.contains("quit"), "{screen}");
+        let screen = |app: &App| {
+            let terminal = draw(app);
+            (0..24).map(|y| row(&terminal, y)).collect::<String>()
+        };
+        let top = screen(&app);
+        assert!(top.contains("move down") && top.contains("↓ more"), "{top}");
+        act(&mut app, &mut s, &[Action::Bottom]);
+        let bottom = screen(&app);
+        assert!(bottom.contains("quit") && bottom.contains("↑ more"), "{bottom}");
     }
 
     #[test]

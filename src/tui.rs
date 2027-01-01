@@ -146,7 +146,10 @@ fn event_loop(
         }
         draw(app, keymap).map_err(io_error("cannot draw the screen"))?;
         let action = match next_event(TICK).map_err(io_error("cannot read the terminal"))? {
-            None => Some(Action::Tick),
+            None => {
+                keymap.expire(Instant::now());
+                Some(Action::Tick)
+            }
             Some(Event::Key(key)) => keymap.resolve(app.mode, key, Instant::now()),
             Some(Event::Resize(width, height)) => Some(Action::Resize(width, height)),
             Some(_) => None,

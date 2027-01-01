@@ -83,6 +83,7 @@ impl Default for Keymap {
     /// The default keys (design table, spec §13.2 and D32).
     fn default() -> Self {
         let mut entries = movement_entries();
+        entries.extend(editing_entries());
         entries.extend(view_entries());
         Self {
             entries,
@@ -169,6 +170,40 @@ fn movement_entries() -> Vec<Entry> {
     ]
 }
 
+/// Changing tasks, undo and search (D33).
+fn editing_entries() -> Vec<Entry> {
+    vec![
+        entry(Action::ToggleDone, vec![one(Key::ch('x'))], "done / reopen"),
+        entry(Action::Add, vec![one(Key::ch('a'))], "add a task"),
+        entry(Action::AddSubtask, vec![one(Key::ch('A'))], "add a subtask"),
+        entry(Action::Edit, vec![one(Key::ch('e'))], "edit"),
+        entry(
+            Action::EditNotes,
+            vec![one(Key::ch('n'))],
+            "notes in your editor",
+        ),
+        entry(
+            Action::Delete,
+            vec![vec![Key::ch('d'), Key::ch('d')]],
+            "delete",
+        ),
+        entry(
+            Action::CyclePriority,
+            vec![one(Key::ch('p'))],
+            "cycle priority",
+        ),
+        entry(Action::Indent, vec![one(Key::ch('>'))], "make a subtask"),
+        entry(Action::Outdent, vec![one(Key::ch('<'))], "promote"),
+        entry(Action::Undo, vec![one(Key::ch('u'))], "undo"),
+        entry(Action::Search, vec![one(Key::ch('/'))], "search"),
+        entry(
+            Action::ClearSearch,
+            vec![one(Key::plain(KeyCode::Esc))],
+            "clear the search",
+        ),
+    ]
+}
+
 /// Views, pickers, toggles, panes, help and quit.
 fn view_entries() -> Vec<Entry> {
     let mut entries = Vec::new();
@@ -251,7 +286,29 @@ impl Keymap {
                 })
             }
             Mode::Picker(_) => picker_action(key),
+            // The box and the search line have their own fixed keys.
+            Mode::Input(_) | Mode::Search => {
+                self.pending = None;
+                Some(Action::InputKey(event))
+            }
+            Mode::Confirm(_) => match key {
+                _ if key == Key::ch('y') || key == Key::plain(KeyCode::Enter) => {
+                    Some(Action::ConfirmYes)
+                }
+                _ if key == Key::ch('n') || key == Key::plain(KeyCode::Esc) => Some(Action::Cancel),
+                _ => None,
+            },
             Mode::Normal => self.normal(key, now),
+        }
+    }
+
+    /// Drops the first key of a sequence once its second can no longer
+    /// come, so the status bar stops showing `g…`.
+    pub(crate) fn expire(&mut self, now: Instant) {
+        if let Some((_, at)) = self.pending
+            && now.saturating_duration_since(at) > SEQUENCE_WAIT
+        {
+            self.pending = None;
         }
     }
 
@@ -338,7 +395,8 @@ fn picker_action(key: Key) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::app::PickKind;
+    use crate::model::ShortId;
+    use crate::tui::app::{ConfirmKind, InputKind, PickKind};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -506,6 +564,114 @@ mod tests {
         let mut release = ch('j');
         release.kind = ratatui::crossterm::event::KeyEventKind::Release;
         assert_eq!(normal(&mut map, release), None);
+    }
+
+    #[test]
+    fn editing_keys_resolve() {
+        let cases = [
+            (ch('x'), Action::ToggleDone),
+            (ch('a'), Action::Add),
+            (ch('A'), Action::AddSubtask),
+            (
+                KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+                Action::AddSubtask,
+            ),
+            (ch('e'), Action::Edit),
+            (ch('n'), Action::EditNotes),
+            (ch('p'), Action::CyclePriority),
+            (ch('>'), Action::Indent),
+            (ch('<'), Action::Outdent),
+            (ch('u'), Action::Undo),
+            (ch('/'), Action::Search),
+            (key(KeyCode::Esc), Action::ClearSearch),
+        ];
+        let mut map = Keymap::default();
+        for (k, action) in cases {
+            assert_eq!(normal(&mut map, k), Some(action), "{k:?}");
+        }
+        let now = Instant::now();
+        assert_eq!(map.resolve(Mode::Normal, ch('d'), now), None);
+        assert_eq!(map.pending(), Some("d".to_string()));
+        assert_eq!(
+            map.resolve(Mode::Normal, ch('d'), now),
+            Some(Action::Delete)
+        );
+    }
+
+    #[test]
+    fn input_and_search_modes_pass_keys_through() {
+        let mut map = Keymap::default();
+        let now = Instant::now();
+        let modes = [
+            Mode::Input(InputKind::Add),
+            Mode::Input(InputKind::Edit(ShortId::new(3).unwrap())),
+            Mode::Search,
+        ];
+        for mode in modes {
+            for k in [
+                ch('q'),
+                ch('j'),
+                ch('d'),
+                ch('d'),
+                key(KeyCode::Esc),
+                key(KeyCode::Enter),
+                ctrl('w'),
+            ] {
+                assert_eq!(
+                    map.resolve(mode, k, now),
+                    Some(Action::InputKey(k)),
+                    "{mode:?} {k:?}"
+                );
+            }
+            assert_eq!(map.resolve(mode, ctrl('c'), now), Some(Action::Quit));
+        }
+    }
+
+    #[test]
+    fn confirm_keys() {
+        let mut map = Keymap::default();
+        let now = Instant::now();
+        let confirm = Mode::Confirm(ConfirmKind::Delete(ShortId::new(1).unwrap()));
+        let mut r = |k| map.resolve(confirm, k, now);
+        assert_eq!(r(ch('y')), Some(Action::ConfirmYes));
+        assert_eq!(r(key(KeyCode::Enter)), Some(Action::ConfirmYes));
+        assert_eq!(r(ch('n')), Some(Action::Cancel));
+        assert_eq!(r(key(KeyCode::Esc)), Some(Action::Cancel));
+        assert_eq!(r(ch('x')), None);
+        assert_eq!(r(ch('q')), None);
+    }
+
+    #[test]
+    fn expire_clears_a_late_pending_key() {
+        let mut map = Keymap::default();
+        let now = Instant::now();
+        map.resolve(Mode::Normal, ch('g'), now);
+        map.expire(now + Duration::from_millis(500));
+        assert_eq!(map.pending(), Some("g".to_string()));
+        map.expire(now + Duration::from_millis(1100));
+        assert_eq!(map.pending(), None);
+    }
+
+    #[test]
+    fn help_lists_the_editing_keys() {
+        let rows = Keymap::default().help_rows();
+        let find = |desc: &str| {
+            rows.iter()
+                .find(|(_, d)| *d == desc)
+                .map(|(k, _)| k.as_str())
+        };
+        assert_eq!(find("done / reopen"), Some("x"));
+        assert_eq!(find("add a task"), Some("a"));
+        assert_eq!(find("add a subtask"), Some("A"));
+        assert_eq!(find("edit"), Some("e"));
+        assert_eq!(find("notes in your editor"), Some("n"));
+        assert_eq!(find("delete"), Some("d d"));
+        assert_eq!(find("cycle priority"), Some("p"));
+        assert_eq!(find("make a subtask"), Some(">"));
+        assert_eq!(find("promote"), Some("<"));
+        assert_eq!(find("undo"), Some("u"));
+        assert_eq!(find("search"), Some("/"));
+        assert_eq!(find("clear the search"), Some("esc"));
     }
 
     #[test]

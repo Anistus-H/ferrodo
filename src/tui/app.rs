@@ -9,9 +9,10 @@ use jiff::tz::TimeZone;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::cli::output::{date_heading, upcoming_date};
-use crate::error::Result;
-use crate::model::{Task, TaskId};
+use crate::error::{Error, Result};
+use crate::model::{ShortId, Task, TaskId};
 use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
+use crate::tui::input::Input;
 use crate::tui::keymap::Keymap;
 use crate::tui::theme::Theme;
 
@@ -30,12 +31,64 @@ pub(crate) enum PickKind {
     Tag,
 }
 
-/// What keys currently do (spec §13.3; PR 2 adds the input modes).
+/// What the add / edit box is for.
+#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputKind {
+    Add,
+    /// A subtask of this task.
+    AddSubtask(ShortId),
+    Edit(ShortId),
+}
+
+/// What a confirmation asks.
+#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmKind {
+    /// Delete a task with its subtasks.
+    Delete(ShortId),
+    /// Complete a task with its open subtasks.
+    CompleteParent(ShortId),
+}
+
+/// What keys currently do (spec §13.3).
+#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Normal,
     Help,
     Picker(PickKind),
+    /// The add / edit box.
+    Input(InputKind),
+    /// Typing the search.
+    Search,
+    Confirm(ConfirmKind),
+}
+
+/// The status bar's message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Message {
+    pub text: String,
+    /// Shown after a red `error:`.
+    pub error: bool,
+}
+
+impl Message {
+    pub(crate) fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    /// The error's own words (its hint is for the command line).
+    #[allow(dead_code, reason = "until the editing actions use it (next commits)")]
+    pub(crate) fn error(err: &Error) -> Self {
+        Self {
+            text: err.to_string(),
+            error: true,
+        }
+    }
 }
 
 /// A line of the sidebar.
@@ -103,6 +156,7 @@ pub(crate) struct Options {
 }
 
 /// Everything the screen shows.
+#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
 #[derive(Debug)]
 pub(crate) struct App {
     pub view: View,
@@ -129,7 +183,15 @@ pub(crate) struct App {
     pub detail_override: Option<bool>,
     pub mode: Mode,
     /// The status bar's message, cleared by the next key.
-    pub message: Option<String>,
+    pub message: Option<Message>,
+    /// The add / edit box.
+    pub input: Input,
+    /// Why the box's line was refused; cleared by typing.
+    pub input_error: Option<String>,
+    /// The search (`/`); empty when there is none.
+    pub search: Input,
+    /// Why the search doesn't parse yet; the rows are the last good ones.
+    pub search_error: Option<String>,
     pub picker_query: String,
     pub picker_cursor: usize,
     /// The first help row on screen.
@@ -178,6 +240,10 @@ impl App {
             detail_override: None,
             mode: Mode::Normal,
             message: None,
+            input: Input::default(),
+            input_error: None,
+            search: Input::default(),
+            search_error: None,
             picker_query: String::new(),
             picker_cursor: 0,
             help_scroll: 0,
@@ -621,6 +687,31 @@ mod tests {
     use super::*;
     use crate::model::Status;
     use crate::service::test_support::*;
+
+    #[test]
+    fn new_app_starts_with_empty_input_and_search() {
+        let (_tmp, mut s) = service();
+        let app = app(&mut s);
+        assert_eq!(app.input, Input::default());
+        assert_eq!(app.input_error, None);
+        assert_eq!(app.search, Input::default());
+        assert_eq!(app.search_error, None);
+        assert_eq!(app.message, None);
+    }
+
+    #[test]
+    fn errors_become_error_messages() {
+        let err = crate::Error::NotAllowed {
+            reason: "task 2 is a subtask".to_string(),
+            hint: Some("its project follows its parent; use --no-parent first"),
+        };
+        let message = Message::error(&err);
+        assert!(message.error);
+        assert_eq!(message.text, "task 2 is a subtask");
+        let message = Message::info("cancelled");
+        assert!(!message.error);
+        assert_eq!(message.text, "cancelled");
+    }
 
     #[test]
     fn new_opens_today_with_focus_on_the_list() {
