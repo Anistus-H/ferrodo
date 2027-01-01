@@ -40,6 +40,24 @@ pub fn format_task(task: &Task) -> String {
     })
 }
 
+/// The line the TUI edit box starts with: [`format_task`] without the
+/// project for a subtask, whose project follows its parent.
+#[must_use]
+pub fn edit_line(task: &Task) -> String {
+    format_fields(&Fields {
+        title: &task.title,
+        project: task
+            .project
+            .as_ref()
+            .filter(|_| task.parent.is_none())
+            .map(|project| &project.name),
+        tags: &task.tags,
+        priority: task.priority,
+        due: task.schedule.due(),
+        every: task.schedule.recurrence().map(|recurrence| recurrence.rule),
+    })
+}
+
 /// The fields the canonical form covers, borrowed from a draft or a task.
 struct Fields<'a> {
     title: &'a Title,
@@ -205,6 +223,31 @@ mod tests {
             deleted_at: None,
         };
         assert_eq!(format_task(&task), format_draft(&expected));
+        assert_eq!(edit_line(&task), format_task(&task));
+    }
+
+    #[test]
+    fn edit_line_leaves_out_a_subtasks_project() {
+        let now: Timestamp = "2026-10-09T10:00:00Z".parse().unwrap();
+        let task = Task {
+            id: TaskId::from_parts(now, 3),
+            short_id: ShortId::new(4).unwrap(),
+            title: Title::new("Book flights").unwrap(),
+            notes: None,
+            status: Status::Open,
+            priority: Some(Priority::Low),
+            schedule: Schedule::Unscheduled,
+            project: Some(ProjectRef {
+                id: ProjectId::from_parts(now, 2),
+                name: ProjectName::new("trip").unwrap(),
+            }),
+            tags: BTreeSet::new(),
+            parent: Some(TaskId::from_parts(now, 1)),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        assert_eq!(edit_line(&task), "Book flights p:low");
     }
 
     // ---- round trip ------------------------------------------------------

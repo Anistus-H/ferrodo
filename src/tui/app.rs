@@ -9,9 +9,10 @@ use jiff::tz::TimeZone;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::cli::output::{date_heading, upcoming_date};
-use crate::error::Result;
-use crate::model::{Task, TaskId};
+use crate::error::{Error, Result};
+use crate::model::{ShortId, Task, TaskId};
 use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
+use crate::tui::input::Input;
 use crate::tui::keymap::Keymap;
 use crate::tui::theme::Theme;
 
@@ -30,12 +31,60 @@ pub(crate) enum PickKind {
     Tag,
 }
 
-/// What keys currently do (spec §13.3; PR 2 adds the input modes).
+/// What the add / edit box is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputKind {
+    Add,
+    /// A subtask of this task.
+    AddSubtask(ShortId),
+    Edit(ShortId),
+}
+
+/// What a confirmation asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmKind {
+    /// Delete a task with its subtasks.
+    Delete(ShortId),
+    /// Complete a task with its open subtasks.
+    CompleteParent(ShortId),
+}
+
+/// What keys currently do (spec §13.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Normal,
     Help,
     Picker(PickKind),
+    /// The add / edit box.
+    Input(InputKind),
+    /// Typing the search.
+    Search,
+    Confirm(ConfirmKind),
+}
+
+/// The status bar's message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Message {
+    pub text: String,
+    /// Shown after a red `error:`.
+    pub error: bool,
+}
+
+impl Message {
+    pub(crate) fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    /// The error's own words (its hint is for the command line).
+    pub(crate) fn error(err: &Error) -> Self {
+        Self {
+            text: err.to_string(),
+            error: true,
+        }
+    }
 }
 
 /// A line of the sidebar.
@@ -129,7 +178,18 @@ pub(crate) struct App {
     pub detail_override: Option<bool>,
     pub mode: Mode,
     /// The status bar's message, cleared by the next key.
-    pub message: Option<String>,
+    pub message: Option<Message>,
+    /// The add / edit box.
+    pub input: Input,
+    /// Why the box's line was refused; cleared by typing.
+    pub input_error: Option<String>,
+    /// The search (`/`); empty when there is none.
+    pub search: Input,
+    /// Why the search doesn't parse yet; the rows follow the last search
+    /// that did.
+    pub search_error: Option<String>,
+    /// The last search that parsed.
+    good_query: String,
     pub picker_query: String,
     pub picker_cursor: usize,
     /// The first help row on screen.
@@ -178,6 +238,11 @@ impl App {
             detail_override: None,
             mode: Mode::Normal,
             message: None,
+            input: Input::default(),
+            input_error: None,
+            search: Input::default(),
+            search_error: None,
+            good_query: String::new(),
             picker_query: String::new(),
             picker_cursor: 0,
             help_scroll: 0,
@@ -300,6 +365,48 @@ impl App {
         }
     }
 
+    /// The filter for the view's rows: the search, with `is:all` when `.`
+    /// adds the view's done tasks and the search doesn't say `is:` itself.
+    #[cfg(test)]
+    pub(crate) fn filter(&self) -> String {
+        self.filter_for(self.search.text().trim())
+    }
+
+    /// [`App::filter`] for `query`.
+    fn filter_for(&self, query: &str) -> String {
+        let has_is = query.split_whitespace().any(|word| {
+            word.get(..3)
+                .is_some_and(|key| key.eq_ignore_ascii_case("is:"))
+        });
+        if self.adds_done() && !has_is {
+            format!("{query} is:all").trim_start().to_string()
+        } else {
+            query.to_string()
+        }
+    }
+
+    /// Whether `.` adds the view's own done tasks (`is:all`). In Today it
+    /// adds the ones completed today instead, from the Done view.
+    fn adds_done(&self) -> bool {
+        self.show_done && !matches!(self.view, View::Done | View::Today)
+    }
+
+    /// The view's rows filtered by `query` (and the Done rows `.` adds in
+    /// Today), and the sidebar's counts.
+    fn load(
+        &self,
+        service: &mut TaskService,
+        query: &str,
+        today_done: bool,
+    ) -> Result<(Vec<Vec<ViewRow>>, Overview)> {
+        let filter = self.filter_for(query);
+        let mut requests = vec![(self.view.clone(), filter.as_str())];
+        if today_done {
+            requests.push((View::Done, query));
+        }
+        service.views_with_overview(&requests)
+    }
+
     /// Reads the view's rows and the sidebar's counts again. The selection
     /// stays on the same task, or moves to the nearest row if it is gone.
     ///
@@ -317,12 +424,25 @@ impl App {
         // `.` adds done tasks: in Today, every one completed today (from the
         // Done view); elsewhere, the view's own done tasks (`is:all`).
         let today_done = self.show_done && self.view == View::Today;
-        let adds_done = self.show_done && self.view != View::Done && !today_done;
-        let mut requests = vec![(self.view.clone(), if adds_done { "is:all" } else { "" })];
-        if today_done {
-            requests.push((View::Done, ""));
-        }
-        let (results, overview) = service.views_with_overview(&requests)?;
+        let adds_done = self.adds_done();
+        let query = self.search.text().trim().to_string();
+        let (results, overview) = match self.load(service, &query, today_done) {
+            Ok(found) => {
+                self.good_query = query;
+                self.search_error = None;
+                found
+            }
+            // A search that doesn't parse yet filters with the last one
+            // that did, so the rows and counts still follow every change.
+            Err(err @ (Error::InvalidToken { .. } | Error::MultipleTokens { .. }))
+                if !query.is_empty() =>
+            {
+                self.search_error = Some(err.to_string());
+                let good = self.good_query.clone();
+                self.load(service, &good, today_done)?
+            }
+            Err(err) => return Err(err),
+        };
         let mut results = results.into_iter();
         let mut rows = results.next().unwrap_or_default();
         if let Some(done) = results.next() {
@@ -367,6 +487,10 @@ impl App {
         if matches!(items.get(self.side_cursor), Some(SideItem::Heading(_))) {
             self.side_cursor -= 1;
         }
+        // The picker's list may have shrunk.
+        self.picker_cursor = self
+            .picker_cursor
+            .min(self.picker_items().len().saturating_sub(1));
         Ok(())
     }
 
@@ -621,6 +745,31 @@ mod tests {
     use super::*;
     use crate::model::Status;
     use crate::service::test_support::*;
+
+    #[test]
+    fn new_app_starts_with_empty_input_and_search() {
+        let (_tmp, mut s) = service();
+        let app = app(&mut s);
+        assert_eq!(app.input, Input::default());
+        assert_eq!(app.input_error, None);
+        assert_eq!(app.search, Input::default());
+        assert_eq!(app.search_error, None);
+        assert_eq!(app.message, None);
+    }
+
+    #[test]
+    fn errors_become_error_messages() {
+        let err = crate::Error::NotAllowed {
+            reason: "task 2 is a subtask".to_string(),
+            hint: Some("its project follows its parent; use --no-parent first"),
+        };
+        let message = Message::error(&err);
+        assert!(message.error);
+        assert_eq!(message.text, "task 2 is a subtask");
+        let message = Message::info("cancelled");
+        assert!(!message.error);
+        assert_eq!(message.text, "cancelled");
+    }
 
     #[test]
     fn new_opens_today_with_focus_on_the_list() {

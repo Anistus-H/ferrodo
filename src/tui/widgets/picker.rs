@@ -11,6 +11,7 @@ use crate::cli::format;
 use crate::cli::style::Role;
 use crate::service::View;
 use crate::tui::app::{App, PickKind};
+use crate::tui::input::Input;
 
 /// The most entries shown at once; the list scrolls past that.
 const MAX_SHOWN: usize = 10;
@@ -33,13 +34,14 @@ pub(super) fn render(app: &App, kind: PickKind, frame: &mut Frame, screen: Rect)
     }
     let width = usize::from(inner.width);
 
+    // A query longer than the box shows its end, where the typing is.
+    let (shown_query, typed) = Input::new(&app.picker_query).view(width.saturating_sub(2));
     let query = Line::from(vec![
         Span::raw(" "),
         Span::styled(sigil, theme.role(role)),
-        Span::raw(app.picker_query.clone()),
+        Span::raw(shown_query),
     ]);
     frame.render_widget(Paragraph::new(query), Rect { height: 1, ..inner });
-    let typed = u16::try_from(format::width(&app.picker_query)).unwrap_or(0);
     frame.set_cursor_position((inner.x + 2 + typed, inner.y));
 
     let list = Rect {

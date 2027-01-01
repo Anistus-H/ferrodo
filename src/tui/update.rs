@@ -1,10 +1,18 @@
 //! `update` (spec §4.3): carries out an [`Action`] on the [`App`], calling
 //! the service when data must be read again.
 
+mod changes;
+mod notes;
+mod search;
+
+pub(crate) use notes::{Edited, edit_notes};
+
 use crate::error::Result;
 use crate::service::{TaskService, View};
 use crate::tui::action::{Action, Effect};
-use crate::tui::app::{App, ListLine, Mode, Pane, PickKind, SideItem};
+use crate::tui::app::{App, ListLine, Message, Mode, Pane, PickKind, SideItem};
+use crate::tui::input::{Input, InputEvent};
+use crate::tui::widgets;
 
 /// The views `1`…`5` open.
 const NUMBERED: [View; 5] = [
@@ -32,6 +40,7 @@ pub(crate) fn update(
     if app.mode == Mode::Help && scroll_help(app, action) {
         return Ok(Vec::new());
     }
+    let selected = app.selected().map(|task| task.id);
     let mut effects = Vec::new();
     match action {
         Action::MoveDown => move_by(app, 1),
@@ -57,7 +66,12 @@ pub(crate) fn update(
         | Action::PickerDown
         | Action::PickerUp
         | Action::PickerOpen => picker(app, action, service)?,
-        Action::Cancel => app.mode = Mode::Normal,
+        Action::Cancel => {
+            if matches!(app.mode, Mode::Confirm(_)) {
+                app.message = Some(Message::info("cancelled"));
+            }
+            app.mode = Mode::Normal;
+        }
         Action::ShowDone | Action::GroupByProject | Action::ShowTags => {
             toggle(app, action, service)?;
         }
@@ -85,9 +99,64 @@ pub(crate) fn update(
             app.size = (width, height);
             app.layout();
         }
+        Action::EditNotes => {
+            if let Some(task) = app.selected() {
+                effects.push(Effect::EditNotes(task.short_id));
+            }
+        }
+        Action::Search => app.mode = Mode::Search,
+        Action::ClearSearch => {
+            if !app.search.text().is_empty() {
+                search::clear_search(app, service)?;
+            }
+        }
+        Action::InputKey(key) if app.mode == Mode::Search => {
+            search::search_key(app, key, service)?;
+        }
+        Action::ToggleDone
+        | Action::Add
+        | Action::AddSubtask
+        | Action::Edit
+        | Action::Delete
+        | Action::CyclePriority
+        | Action::Indent
+        | Action::Outdent
+        | Action::Undo
+        | Action::InputKey(_)
+        | Action::ConfirmYes => changes::change(app, action, service),
     }
     scroll_into_view(app);
+    // The detail starts at the top for each task, and never scrolls past
+    // its end (notes can shrink under it too).
+    if app.selected().map(|task| task.id) != selected {
+        app.detail_scroll = 0;
+    }
+    if app.detail_scroll > 0 {
+        app.detail_scroll = app.detail_scroll.min(widgets::detail_max_scroll(app));
+    }
     Ok(effects)
+}
+
+/// Pasted text: into the box or the search line, never run as keys.
+///
+/// # Errors
+///
+/// Database errors while reloading.
+pub(crate) fn paste(app: &mut App, text: &str, service: &mut TaskService) -> Result<()> {
+    let event = match app.mode {
+        Mode::Input(_) => app.input.insert(text),
+        Mode::Search => app.search.insert(text),
+        _ => return Ok(()),
+    };
+    if event == InputEvent::Changed {
+        if app.mode == Mode::Search {
+            app.reload(service)?;
+            scroll_into_view(app);
+        } else {
+            app.input_error = None;
+        }
+    }
+    Ok(())
 }
 
 /// The `@` / `+` picker's actions.
@@ -127,18 +196,15 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
     match action {
         Action::ShowDone => {
             if app.view == View::Done {
-                app.message = Some("the Done view already shows done tasks".to_string());
+                app.message = Some(Message::info("the Done view already shows done tasks"));
             } else {
                 app.show_done = !app.show_done;
                 app.reload(service)?;
-                app.message = Some(
-                    if app.show_done {
-                        "showing done tasks · . to hide"
-                    } else {
-                        "done tasks hidden"
-                    }
-                    .to_string(),
-                );
+                app.message = Some(Message::info(if app.show_done {
+                    "showing done tasks · . to hide"
+                } else {
+                    "done tasks hidden"
+                }));
             }
         }
         Action::GroupByProject => {
@@ -153,7 +219,7 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
             } else {
                 "grouped by project · o to ungroup"
             };
-            app.message = Some(message.to_string());
+            app.message = Some(Message::info(message));
         }
         Action::ShowTags => {
             app.show_tags = !app.show_tags;
@@ -162,7 +228,7 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
             } else {
                 "tags hidden"
             };
-            app.message = Some(message.to_string());
+            app.message = Some(Message::info(message));
         }
         _ => {}
     }
@@ -248,9 +314,11 @@ fn move_to(app: &mut App, end: bool) {
             app.detail_scroll = 0;
         }
         Pane::Detail => {
-            if !end {
-                app.detail_scroll = 0;
-            }
+            app.detail_scroll = if end {
+                widgets::detail_max_scroll(app)
+            } else {
+                0
+            };
         }
     }
 }
@@ -305,6 +373,9 @@ fn open_view(app: &mut App, view: View, service: &mut TaskService) -> Result<()>
     app.list_cursor = 0;
     app.list_offset = 0;
     app.detail_scroll = 0;
+    // A search belongs to the view it was typed in.
+    app.search = Input::default();
+    app.search_error = None;
     // Forget the old selection so the reload starts at the top.
     app.rows.clear();
     app.rebuild_lines();
@@ -376,8 +447,12 @@ mod tests {
     use crate::service::test_support::*;
     use crate::store::Store;
     use crate::tui::app::fixture::*;
-    use crate::tui::app::{Mode, Pane, PickKind};
+    use crate::tui::app::{Message, Mode, Pane, PickKind};
     use jiff::tz::TimeZone;
+
+    fn message(app: &App) -> Option<&str> {
+        app.message.as_ref().map(|m| m.text.as_str())
+    }
 
     fn ready() -> (tempfile::TempDir, TaskService, App) {
         let (tmp, mut s) = service();
@@ -496,9 +571,89 @@ mod tests {
         assert_eq!(app.focus, Pane::Detail);
     }
 
+    /// Task 1 with 40 lines of notes, selected, so the detail can scroll.
+    fn long_notes(app: &mut App, s: &mut TaskService) {
+        let notes: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
+        let options = crate::service::EditOptions {
+            notes: Some(notes.join("\n")),
+            ..crate::service::EditOptions::default()
+        };
+        s.edit(ids(&[1])[0], "", options).unwrap();
+        app.reload(s).unwrap();
+        select(app, 1);
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_box_not_the_keys() {
+        let (_tmp, mut s, mut app) = ready();
+        // In the list, pasted text is not a run of commands.
+        paste(&mut app, "xq", &mut s).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(!by_short_id(&mut s, 1).unwrap().status.is_done());
+        run(&mut app, &mut s, &[Action::Add]);
+        paste(&mut app, "Buy milk\nd d", &mut s).unwrap();
+        assert_eq!(app.mode, Mode::Input(crate::tui::app::InputKind::Add));
+        assert_eq!(app.input.text(), "due:today Buy milk d d");
+        run(&mut app, &mut s, &[Action::Cancel]);
+        app.mode = Mode::Normal;
+        open_view(&mut app, View::All, &mut s).unwrap();
+        run(&mut app, &mut s, &[Action::Search]);
+        paste(&mut app, "milk", &mut s).unwrap();
+        assert_eq!(task_ids(&app), [5]);
+    }
+
+    #[test]
+    fn detail_scroll_stops_at_the_end() {
+        let (_tmp, mut s, mut app) = ready();
+        long_notes(&mut app, &mut s);
+        app.focus = Pane::Detail;
+        run(&mut app, &mut s, &[Action::Bottom]);
+        let end = app.detail_scroll;
+        // 40 note lines and the fields, in a pane 28 rows high inside.
+        assert!(end > 20, "{end}");
+        run(&mut app, &mut s, &[Action::MoveDown, Action::HalfPageDown]);
+        assert_eq!(app.detail_scroll, end);
+        run(&mut app, &mut s, &[Action::MoveUp]);
+        assert_eq!(app.detail_scroll, end - 1);
+        // Without notes to scroll, it doesn't move at all.
+        app.focus = Pane::List;
+        run(&mut app, &mut s, &[Action::MoveDown]);
+        app.focus = Pane::Detail;
+        run(&mut app, &mut s, &[Action::MoveDown]);
+        assert_eq!(app.detail_scroll, 0);
+    }
+
+    #[test]
+    fn detail_scroll_resets_on_a_new_selection() {
+        let (tmp, mut s, mut app) = ready();
+        long_notes(&mut app, &mut s);
+        app.focus = Pane::Detail;
+        run(&mut app, &mut s, &[Action::MoveDown, Action::MoveDown]);
+        assert_eq!(app.detail_scroll, 2);
+        // Another fdo completes task 1: the selection moves on.
+        second(&tmp).complete(&ids(&[1]), false).unwrap();
+        run(&mut app, &mut s, &[Action::Tick]);
+        assert_ne!(cursor_id(&app), 1);
+        assert_eq!(app.detail_scroll, 0);
+    }
+
+    #[test]
+    fn picker_cursor_is_clamped_after_a_reload() {
+        let (tmp, mut s, mut app) = ready();
+        run(&mut app, &mut s, &[Action::PickProject]);
+        run(&mut app, &mut s, &[Action::PickerDown, Action::PickerDown]);
+        assert_eq!(app.picker_cursor, 2);
+        // Another fdo deletes the home and travel tasks: one project left.
+        second(&tmp).delete(&ids(&[7, 8]), false).unwrap();
+        run(&mut app, &mut s, &[Action::Tick]);
+        assert_eq!(app.picker_items().len(), 1);
+        assert_eq!(app.picker_cursor, 0);
+    }
+
     #[test]
     fn detail_focus_scrolls_the_detail() {
         let (_tmp, mut s, mut app) = ready();
+        long_notes(&mut app, &mut s);
         app.focus = Pane::Detail;
         run(&mut app, &mut s, &[Action::MoveDown, Action::MoveDown]);
         assert_eq!((app.detail_scroll, app.list_cursor), (2, 0));
@@ -547,13 +702,10 @@ mod tests {
         assert!(app.show_done);
         assert_eq!(task_ids(&app), [5, 6, 9]);
         assert_eq!(cursor_id(&app), 5);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("showing done tasks · . to hide")
-        );
+        assert_eq!(message(&app), Some("showing done tasks · . to hide"));
         run(&mut app, &mut s, &[Action::ShowDone]);
         assert_eq!(task_ids(&app), [5]);
-        assert_eq!(app.message.as_deref(), Some("done tasks hidden"));
+        assert_eq!(message(&app), Some("done tasks hidden"));
     }
 
     #[test]
@@ -562,7 +714,7 @@ mod tests {
         run(&mut app, &mut s, &[Action::OpenView(4), Action::ShowDone]);
         assert!(!app.show_done);
         assert_eq!(
-            app.message.as_deref(),
+            message(&app),
             Some("the Done view already shows done tasks")
         );
     }
@@ -575,12 +727,9 @@ mod tests {
         run(&mut app, &mut s, &[Action::GroupByProject]);
         assert!(app.grouped());
         assert_eq!(cursor_id(&app), 5);
-        assert_eq!(
-            app.message.as_deref(),
-            Some("grouped by project · o to ungroup")
-        );
+        assert_eq!(message(&app), Some("grouped by project · o to ungroup"));
         run(&mut app, &mut s, &[Action::GroupByProject]);
-        assert_eq!(app.message.as_deref(), Some("ungrouped"));
+        assert_eq!(message(&app), Some("ungrouped"));
     }
 
     #[test]
@@ -590,7 +739,7 @@ mod tests {
         app.reload(&mut s).unwrap();
         run(&mut app, &mut s, &[Action::GroupByProject]);
         assert_eq!(
-            app.message.as_deref(),
+            message(&app),
             Some("grouped by project (no effect inside a project)")
         );
     }
@@ -600,17 +749,17 @@ mod tests {
         let (_tmp, mut s, mut app) = ready();
         run(&mut app, &mut s, &[Action::ShowTags]);
         assert!(app.show_tags);
-        assert_eq!(app.message.as_deref(), Some("tags shown · t to hide"));
+        assert_eq!(message(&app), Some("tags shown · t to hide"));
         run(&mut app, &mut s, &[Action::ShowTags]);
-        assert_eq!(app.message.as_deref(), Some("tags hidden"));
+        assert_eq!(message(&app), Some("tags hidden"));
     }
 
     #[test]
     fn actions_clear_the_message_but_ticks_do_not() {
         let (_tmp, mut s, mut app) = ready();
-        app.message = Some("hello".to_string());
+        app.message = Some(Message::info("hello"));
         run(&mut app, &mut s, &[Action::Tick]);
-        assert_eq!(app.message.as_deref(), Some("hello"));
+        assert_eq!(message(&app), Some("hello"));
         run(&mut app, &mut s, &[Action::MoveDown]);
         assert_eq!(app.message, None);
     }

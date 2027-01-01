@@ -3,12 +3,12 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::cli::style::Role;
-use crate::tui::app::{App, Mode};
+use crate::tui::app::{App, InputKind, Mode};
 use crate::tui::keymap::Keymap;
 
 pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) {
@@ -19,16 +19,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
     } else {
         format!("{}/{}", app.list_cursor + 1, count)
     };
-    let (mode, mode_color) = match app.mode {
-        Mode::Normal => ("NORMAL", theme.accent),
-        Mode::Help => ("HELP", theme.cyan),
-        Mode::Picker(_) => ("GO TO", theme.blue),
-    };
-    let message = app
-        .message
-        .clone()
-        .or_else(|| keymap.pending().map(|key| format!("{key}…")))
-        .unwrap_or_default();
+    let (mode, mode_color) = mode(app);
     let toggles: Vec<&str> = [
         (app.show_done, "done"),
         (app.group, "by project"),
@@ -45,7 +36,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             Style::new().add_modifier(Modifier::REVERSED)
         }
     };
-    let (inner, left, right) = if theme.modern {
+    let (inner, mut left, right) = if theme.modern {
         if theme.colored {
             let base = Style::new().bg(theme.surface).fg(theme.text);
             frame.render_widget(Block::new().style(base), area);
@@ -71,7 +62,6 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
                 },
             ),
             Span::raw("  "),
-            Span::raw(message),
         ];
         let mut right = Vec::new();
         for name in toggles {
@@ -89,10 +79,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
         let block = Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let left = vec![
-            Span::styled(format!(" {position}  "), theme.muted()),
-            Span::raw(message),
-        ];
+        let left = vec![Span::styled(format!(" {position}  "), theme.muted())];
         let mut right = Vec::new();
         if !toggles.is_empty() {
             let text = format!("showing {}   ", toggles.join(" · "));
@@ -107,6 +94,49 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
         u16::try_from(right.iter().map(Span::width).sum::<usize>()).unwrap_or(u16::MAX);
     let [l, r] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(inner);
+    let prefix = left.iter().map(Span::width).sum::<usize>();
+    if app.mode == Mode::Search {
+        let room = usize::from(l.width).saturating_sub(prefix + 1);
+        let (text, column) = app.search.view(room);
+        left.push(Span::styled(format!("/{text}"), theme.fg(theme.yellow)));
+        if let Some(error) = &app.search_error {
+            left.push(Span::styled(format!("  {error}"), theme.muted()));
+        }
+        let x = u16::try_from(prefix + 1).unwrap_or(u16::MAX);
+        frame.set_cursor_position((l.x.saturating_add(x).saturating_add(column), l.y));
+    } else {
+        left.extend(message(app, keymap));
+    }
     frame.render_widget(Paragraph::new(Line::from(left)), l);
     frame.render_widget(Paragraph::new(Line::from(right)), r);
+}
+
+/// The mode's name and colour.
+fn mode(app: &App) -> (&'static str, Color) {
+    let theme = &app.options.theme;
+    match app.mode {
+        Mode::Normal => ("NORMAL", theme.accent),
+        Mode::Help => ("HELP", theme.cyan),
+        Mode::Picker(_) => ("GO TO", theme.blue),
+        Mode::Input(InputKind::Edit(_)) => ("EDIT", theme.cyan),
+        Mode::Input(_) => ("ADD", theme.green),
+        Mode::Search => ("SEARCH", theme.yellow),
+        Mode::Confirm(_) => ("CONFIRM", theme.red),
+    }
+}
+
+/// The message (an error after a red `error:`), or the first key of a
+/// sequence being typed.
+fn message(app: &App, keymap: &Keymap) -> Vec<Span<'static>> {
+    match &app.message {
+        Some(message) if message.error => vec![
+            Span::styled("error: ", app.options.theme.role(Role::ErrorLabel)),
+            Span::raw(message.text.clone()),
+        ],
+        Some(message) => vec![Span::raw(message.text.clone())],
+        None => keymap
+            .pending()
+            .map(|key| vec![Span::raw(format!("{key}…"))])
+            .unwrap_or_default(),
+    }
 }

@@ -17,11 +17,11 @@ mod token;
 pub use date::parse_date;
 pub use edit::{Change, EditChanges, parse_edit};
 pub use filter::{DueMatch, FieldMatch, Filter, StatusMatch, parse_filter};
-pub use format::{format_draft, format_task};
+pub use format::{edit_line, format_draft, format_task};
 pub use quick_add::{TaskDraft, parse_quick_add};
 pub use recur::parse_rule;
 
-pub(crate) use quick_add::{first_due, title as parse_title};
+pub(crate) use quick_add::{first_due, parse_line, title as parse_title};
 pub(crate) use token::{NAME_HINT, PROJECT_NONE_HINT, RULE_HINT, tag_hint};
 
 use jiff::civil::Weekday;

@@ -1,0 +1,29 @@
+---
+source: src/tui/widgets.rs
+assertion_line: 655
+expression: draw(&app).backend()
+---
+"╭ Views ─────────────╮╭ All (1) /Fix p: ───────────────────────────────────────────────────────────╮"
+"│   Today          2 ││▌● ○ Fix login bug                                             work  Oct 04 │"
+"│   Upcoming       3 ││                                                                            │"
+"│   Inbox          1 ││                                                                            │"
+"│ ▌ All            6 ││                                                                            │"
+"│   Done             ││                                                                            │"
+"│ PROJECTS           ││                                                                            │"
+"│   home           1 ││                                                                            │"
+"│   travel         1 ││                                                                            │"
+"│   work           3 ││                                                                            │"
+"│ TAGS               ││                                                                            │"
+"│   +backend       1 ││                                                                            │"
+"│   +trip          1 ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"╰────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯"
+" SEARCH  1/1   /Fix p:  invalid priority "" in "p:"                                          ? help "

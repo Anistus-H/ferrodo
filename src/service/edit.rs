@@ -10,9 +10,12 @@ use jiff::civil::Date;
 use super::{
     TaskService, check_parent, check_parent_project, ensure_tag, not_allowed, project_ref,
 };
+use crate::clock::Moment;
 use crate::error::{Error, Result};
-use crate::model::{ProjectRef, Recurrence, Schedule, ShortId, Task, TaskId};
-use crate::parse::{Change, EditChanges, RULE_HINT, first_due, parse_edit, parse_title};
+use crate::model::{ProjectRef, Recurrence, Schedule, ShortId, Task, TaskId, Title};
+use crate::parse::{
+    Change, EditChanges, RULE_HINT, TaskDraft, first_due, parse_edit, parse_line, parse_title,
+};
 use crate::store::Writer;
 
 /// What `edit` takes besides the modifiers.
@@ -58,20 +61,67 @@ impl TaskService {
         let moment = self.clock.moment();
         let changes = parse_edit(modifiers, moment.today)?;
         let title = options.title.as_deref().map(parse_title).transpose()?;
-        let notes = options
-            .notes
-            .map(|notes| Some(notes).filter(|notes| !notes.trim().is_empty()));
+        let notes = match options.notes {
+            None => Change::Keep,
+            Some(notes) if notes.trim().is_empty() => Change::Clear,
+            Some(notes) => Change::Set(notes),
+        };
+        self.apply_edit(id, moment, |_| Plan {
+            changes,
+            title,
+            notes,
+            parent: options.parent,
+        })
+    }
+
+    /// Replaces a task's title, project, tags, priority, due date and
+    /// recurrence with the ones in `line` (quick-add syntax, as the TUI edit
+    /// box shows [`edit_line`](crate::parse::edit_line)), as one undoable
+    /// step. A field the line leaves out is cleared; a subtask keeps its
+    /// parent's project. Notes and the parent are not touched. A line that
+    /// matches the task writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The quick-add errors for `line`, and the same errors as
+    /// [`TaskService::edit`] for the changes it makes (leaving out `due:` on
+    /// a recurring task that keeps `every:` is refused). Nothing changes when
+    /// it fails.
+    pub fn replace(&mut self, id: ShortId, line: &str) -> Result<EditReport> {
+        let moment = self.clock.moment();
+        let (draft, due_written) = parse_line(line, moment.today)?;
+        self.apply_edit(id, moment, |task| Plan {
+            changes: differences(task, &draft, due_written),
+            title: (draft.title != task.title).then(|| draft.title.clone()),
+            notes: Change::Keep,
+            parent: Change::Keep,
+        })
+    }
+
+    /// Applies an edit built from the task as it is, inside one transaction.
+    fn apply_edit(
+        &mut self,
+        id: ShortId,
+        moment: Moment,
+        plan: impl FnOnce(&Task) -> Plan,
+    ) -> Result<EditReport> {
         let op = self.operation("edit", moment);
         self.store.write(&op, |w| {
             let original = w
                 .reader()
                 .task_by_short_id(id)?
                 .ok_or(Error::TaskNotFound { id: id.get() })?;
+            let Plan {
+                changes,
+                title,
+                notes,
+                parent,
+            } = plan(&original);
 
             // Every rule is checked before anything is written (a new
             // project or tag is a write).
             let schedule = schedule(&original.schedule, &changes, moment.today)?;
-            let moved = match options.parent {
+            let moved = match parent {
                 Change::Keep => Move::Stay,
                 Change::Set(parent) => new_parent(w, &original, parent, &changes, &schedule)?,
                 Change::Clear => Move::Out,
@@ -85,8 +135,10 @@ impl TaskService {
             if let Some(title) = title {
                 task.title = title;
             }
-            if let Some(notes) = notes {
-                task.notes = notes;
+            match notes {
+                Change::Keep => {}
+                Change::Set(notes) => task.notes = Some(notes),
+                Change::Clear => task.notes = None,
             }
             match &changes.priority {
                 Change::Keep => {}
@@ -140,6 +192,57 @@ impl TaskService {
                 subtasks_moved,
             })
         })
+    }
+}
+
+/// One edit, as `edit` and `replace` build it.
+struct Plan {
+    changes: EditChanges,
+    title: Option<Title>,
+    notes: Change<String>,
+    parent: Change<ShortId>,
+}
+
+/// The changes that turn `task` into `draft`. An unwritten `due:` removes
+/// the date (a repeating task keeping `every:` is then refused), except
+/// when `every:` is added to a task that doesn't repeat yet: it keeps its
+/// date, or gets the one `every:` implies.
+fn differences(task: &Task, draft: &TaskDraft, due_written: bool) -> EditChanges {
+    fn change<T: PartialEq + Clone>(old: Option<&T>, new: Option<&T>) -> Change<T> {
+        match new {
+            _ if old == new => Change::Keep,
+            Some(value) => Change::Set(value.clone()),
+            None => Change::Clear,
+        }
+    }
+    let old_project = task.project.as_ref().map(|project| &project.name);
+    let project = match (&draft.project, old_project) {
+        (Some(new), Some(old)) if new.as_str().eq_ignore_ascii_case(old.as_str()) => Change::Keep,
+        // A subtask's project follows its parent; the edit line leaves it out.
+        (None, _) if task.parent.is_some() => Change::Keep,
+        (new, old) => change(old, new.as_ref()),
+    };
+    let old_due = task.schedule.due();
+    let repeats = task.schedule.recurrence().is_some();
+    let due = match (due_written, old_due) {
+        (true, _) => change(old_due.as_ref(), draft.due.as_ref()),
+        // Leaving `due:` out removes the date, unless the line only adds
+        // `every:` to a dated task (the series starts on its date).
+        (false, Some(_)) if repeats || draft.every.is_none() => Change::Clear,
+        (false, _) => Change::Keep,
+    };
+    EditChanges {
+        project,
+        add_tags: draft.tags.difference(&task.tags).cloned().collect(),
+        remove_tags: task.tags.difference(&draft.tags).cloned().collect(),
+        priority: change(task.priority.as_ref(), draft.priority.as_ref()),
+        due,
+        every: change(
+            task.schedule
+                .recurrence()
+                .map(|recurrence| &recurrence.rule),
+            draft.every.as_ref(),
+        ),
     }
 }
 
@@ -264,7 +367,7 @@ fn schedule(old: &Schedule, changes: &EditChanges, today: Date) -> Result<Schedu
 mod tests {
     use super::*;
     use crate::model::{Priority, Status, TagName};
-    use crate::parse::parse_rule;
+    use crate::parse::{edit_line, parse_rule};
     use crate::service::test_support::*;
 
     fn sid(n: u64) -> ShortId {
@@ -779,5 +882,148 @@ mod tests {
         assert_eq!(service.undo().unwrap().as_deref(), Some("edit 2"));
         assert_eq!(parent_of(&mut service, 2), None);
         assert_eq!(project_name(&get(&mut service, 2)), Some("b"));
+    }
+
+    // ---- replace (the TUI edit box) --------------------------------------
+
+    fn replace(service: &mut TaskService, id: u64, line: &str) -> Result<EditReport> {
+        service.replace(sid(id), line)
+    }
+
+    fn tag_names(task: &Task) -> Vec<&str> {
+        task.tags.iter().map(TagName::as_str).collect()
+    }
+
+    #[test]
+    fn replace_changes_every_field() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Old @work +b p:h");
+        let line = "Renamed @home +a p:low due:2026-10-20 every:week";
+        assert!(replace(&mut service, 1, line).unwrap().changed);
+        let task = get(&mut service, 1);
+        assert_eq!(task.title.as_str(), "Renamed");
+        assert_eq!(project_name(&task), Some("home"));
+        assert_eq!(tag_names(&task), ["a"]);
+        assert_eq!(task.priority, Some(Priority::Low));
+        let want = recurring("2026-10-20", "week", "2026-10-20");
+        assert_eq!(task.schedule, want);
+    }
+
+    #[test]
+    fn replace_clears_absent_fields() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Old @work +b p:h due:2026-10-20 every:week");
+        replace(&mut service, 1, "Just a title").unwrap();
+        let task = get(&mut service, 1);
+        assert_eq!(task.title.as_str(), "Just a title");
+        assert_eq!(task.project, None);
+        assert!(task.tags.is_empty());
+        assert_eq!(task.priority, None);
+        assert_eq!(task.schedule, Schedule::Unscheduled);
+    }
+
+    #[test]
+    fn replace_keeps_notes_and_parent() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        service.edit(sid(2), "", options(None, Some("n"))).unwrap();
+        replace(&mut service, 2, "renamed +x").unwrap();
+        let task = get(&mut service, 2);
+        assert_eq!(task.title.as_str(), "renamed");
+        assert_eq!(task.notes.as_deref(), Some("n"));
+        assert_eq!(parent_of(&mut service, 2), Some(1));
+        assert_eq!(project_name(&task), Some("a"));
+    }
+
+    #[test]
+    fn replace_is_one_undo_step() {
+        let (_tmp, mut service) = service();
+        let before = add(&mut service, "Old @work +b p:h due:2026-10-20");
+        replace(&mut service, 1, "New @home +c due:2026-10-21 every:mon").unwrap();
+        assert_eq!(service.undo().unwrap().as_deref(), Some("edit 1"));
+        assert_eq!(get(&mut service, 1), before);
+    }
+
+    #[test]
+    fn replace_of_the_edit_line_changes_nothing() {
+        let (_tmp, mut service) = service();
+        family(&mut service); // 1 @a with subtasks 2, 3
+        add(&mut service, r"Call \@home about \+1 and \p:x +t p:m"); // 4
+        let mut rent = add(&mut service, "Pay rent @home due:2026-10-15 every:month"); // 5
+        rent.schedule = recurring("2026-11-15", "month", "2026-10-15");
+        save(&mut service, &rent);
+        for id in [1, 2, 4, 5] {
+            let task = get(&mut service, id);
+            let report = replace(&mut service, id, &edit_line(&task)).unwrap();
+            assert!(!report.changed, "{id}: {}", edit_line(&task));
+            assert_eq!(get(&mut service, id), task);
+        }
+        // Nothing was written: the last step is still the test's own save.
+        assert_eq!(service.undo().unwrap().as_deref(), Some("test"));
+    }
+
+    #[test]
+    fn replace_refuses_a_project_on_a_subtask() {
+        let (_tmp, mut service) = service();
+        family(&mut service);
+        let err = replace(&mut service, 2, "first @x").unwrap_err();
+        assert_not_allowed(
+            &err,
+            "task 2 is a subtask",
+            "its project follows its parent; use --no-parent first",
+        );
+        // Its own project, in any case, is no change.
+        assert!(!replace(&mut service, 2, "first @A").unwrap().changed);
+    }
+
+    #[test]
+    fn replace_dropping_due_of_a_repeating_task_is_refused() {
+        let (_tmp, mut service) = service();
+        let before = add(&mut service, "Pay rent due:2026-10-15 every:month");
+        let err = replace(&mut service, 1, "Pay rent every:month").unwrap_err();
+        assert!(matches!(err, Error::NotAllowed { .. }), "{err:?}");
+        assert_eq!(err.to_string(), "a recurring task needs a due date");
+        assert_eq!(get(&mut service, 1), before);
+    }
+
+    #[test]
+    fn replace_dropping_every_keeps_the_due_date() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Pay rent due:2026-10-15 every:month");
+        replace(&mut service, 1, "Pay rent due:2026-10-15").unwrap();
+        let task = get(&mut service, 1);
+        assert_eq!(task.schedule, Schedule::Due(d("2026-10-15")));
+    }
+
+    #[test]
+    fn replace_adding_every_to_a_dated_task_keeps_its_date() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Pay rent due:2026-10-15");
+        add(&mut service, "Call mum due:2026-10-15");
+        replace(&mut service, 1, "Pay rent every:month").unwrap();
+        let want = recurring("2026-10-15", "month", "2026-10-15");
+        assert_eq!(get(&mut service, 1).schedule, want);
+        // Without every:, leaving out due: still removes the date.
+        replace(&mut service, 2, "Call mum").unwrap();
+        assert_eq!(get(&mut service, 2).schedule, Schedule::Unscheduled);
+    }
+
+    #[test]
+    fn replace_adding_every_to_an_undated_task_implies_the_date() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "x");
+        replace(&mut service, 1, "x every:week").unwrap();
+        let want = recurring("2026-10-09", "week", "2026-10-09");
+        assert_eq!(get(&mut service, 1).schedule, want);
+    }
+
+    #[test]
+    fn replace_reports_a_bad_line() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "x");
+        let err = replace(&mut service, 1, "x p:zz").unwrap_err();
+        assert!(matches!(err, Error::InvalidToken { .. }), "{err:?}");
+        let err = replace(&mut service, 9, "x").unwrap_err();
+        assert!(matches!(err, Error::TaskNotFound { id: 9 }), "{err:?}");
     }
 }
