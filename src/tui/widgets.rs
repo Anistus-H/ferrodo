@@ -93,7 +93,7 @@ fn pane_block<'a>(theme: &Theme, title: &str, focused: bool, joins: Joins) -> Bl
         theme.muted()
     };
     let title = Span::styled(format!(" {title} "), title_style);
-    if theme.modern {
+    if !theme.joined() {
         let border = if focused { theme.accent } else { theme.border };
         return Block::bordered()
             .border_type(theme.borders)
@@ -624,6 +624,25 @@ mod tests {
     }
 
     #[test]
+    fn delete_confirm_without_subtasks_asks_plainly() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        app.options.confirm_delete = crate::config::ConfirmDelete::Always;
+        select(&mut app, 1);
+        act(&mut app, &mut s, &[Action::Delete]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("Delete \"Fix login bug\"?"), "{screen}");
+        assert!(!screen.contains("subtask"), "{screen}");
+        // A subtask is asked about by its title too.
+        act(&mut app, &mut s, &[Action::Cancel]);
+        select(&mut app, 4);
+        act(&mut app, &mut s, &[Action::Delete]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("Delete \"integration\"?"), "{screen}");
+    }
+
+    #[test]
     fn complete_confirm_100x24() {
         let (_tmp, mut s, mut app) = with_fixture(100, 24);
         select(&mut app, 2);
@@ -717,5 +736,61 @@ mod tests {
         assert!(cursor.x < 69, "{cursor:?}");
         let line = row(&terminal, cursor.y);
         assert!(line.contains("notfitatall"), "{line}");
+    }
+
+    fn configured(text: &str, look: crate::tui::theme::Look, w: u16, h: u16) -> App {
+        let (tmp, mut s) = service();
+        fixture(&mut s);
+        let config = crate::config::Config::parse(text).unwrap();
+        let options = Options::new(&config, look, jiff::tz::TimeZone::UTC);
+        let app = app_sized(&mut s, options, w, h);
+        // The database can go: drawing reads only the app.
+        drop((tmp, s));
+        app
+    }
+
+    #[test]
+    fn light_theme_thick_borders_100x24() {
+        let look = crate::tui::theme::Look {
+            colored: true,
+            truecolor: true,
+        };
+        let app = configured(
+            "[ui]\ntheme = \"ferrodo-light\"\nborders = \"thick\"",
+            look,
+            100,
+            24,
+        );
+        let terminal = draw(&app);
+        assert_eq!(
+            terminal.backend().buffer()[(50, 10)].bg,
+            Color::Rgb(0xf6, 0xf7, 0xf9)
+        );
+        insta::assert_snapshot!(terminal.backend());
+    }
+
+    #[test]
+    fn terminal_theme_rounded_boxes_80x24() {
+        let look = crate::tui::theme::Look {
+            colored: true,
+            truecolor: false,
+        };
+        let app = configured("[ui]\nborders = \"rounded\"", look, 80, 24);
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn the_help_hint_follows_the_keys() {
+        let (_tmp, _s, app) = with_fixture(100, 24);
+        let screen = |keys: &str| {
+            let config = crate::config::Config::parse(&format!("[keys]\n{keys}")).unwrap();
+            let keymap = Keymap::new(&config.keys);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+            terminal.draw(|frame| render(&app, &keymap, frame)).unwrap();
+            row(&terminal, 23)
+        };
+        assert!(screen("").contains("? help"), "{}", screen(""));
+        assert!(screen("help = \"H\"").contains("H help"));
+        assert!(!screen("help = []").contains("help"));
     }
 }

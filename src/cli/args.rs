@@ -304,7 +304,7 @@ pub(crate) enum Command {
     /// Open the full-screen TUI (also plain fdo)
     Tui,
 
-    /// Show, create or check the config file
+    /// Show, create, edit or check the config file
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -326,6 +326,10 @@ pub(crate) enum ConfigAction {
 
     /// Check the config file and list every problem
     Check,
+
+    /// Open the config file in your editor (writing it first if missing),
+    /// then check it
+    Edit,
 }
 
 /// What `fdo project` and `fdo tag` do.

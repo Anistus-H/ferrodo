@@ -1,5 +1,6 @@
 #!/bin/sh
-# Re-record docs/demo/demo.gif from docs/demo/demo.tape.
+# Re-record the README's GIFs: docs/demo/demo.gif from docs/demo/demo.tape (the
+# command line) and docs/demo/tui.gif from docs/demo/tui.tape (the TUI).
 #
 # Builds fdo from the current code, then renders the tape with VHS inside Charm's
 # official Docker image, so nothing needs installing besides Docker:
@@ -27,5 +28,6 @@ if ! vhs --entrypoint /vhs/target/release/fdo ghcr.io/charmbracelet/vhs --versio
 fi
 
 vhs ghcr.io/charmbracelet/vhs docs/demo/demo.tape
+vhs ghcr.io/charmbracelet/vhs docs/demo/tui.tape
 
-ls -lh docs/demo/demo.gif
+ls -lh docs/demo/demo.gif docs/demo/tui.gif

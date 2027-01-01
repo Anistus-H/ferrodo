@@ -147,6 +147,11 @@ impl TaskService {
         self.store.data_version()
     }
 
+    /// Uses `settings` from now on (the TUI after the config changes).
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
     /// Undoes the last operation, made here or by another `fdo`. Returns its
     /// description (`"add 12"`), or `None` if there is nothing to undo.
     ///

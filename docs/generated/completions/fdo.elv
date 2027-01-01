@@ -50,7 +50,7 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand completions 'Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo'
             cand man 'Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1'
             cand tui 'Open the full-screen TUI (also plain fdo)'
-            cand config 'Show, create or check the config file'
+            cand config 'Show, create, edit or check the config file'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'fdo;add'= {
@@ -335,6 +335,7 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand path 'Show where the config file and the database are'
             cand init 'Write a commented config file with the defaults'
             cand check 'Check the config file and list every problem'
+            cand edit 'Open the config file in your editor (writing it first if missing), then check it'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'fdo;config;path'= {
@@ -365,10 +366,20 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand -h 'Print help'
             cand --help 'Print help'
         }
+        &'fdo;config;edit'= {
+            cand --db 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]'
+            cand --config 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]'
+            cand --color 'Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never'
+            cand -q 'Don''t print success messages or notes (errors and warnings still print)'
+            cand --quiet 'Don''t print success messages or notes (errors and warnings still print)'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
         &'fdo;config;help'= {
             cand path 'Show where the config file and the database are'
             cand init 'Write a commented config file with the defaults'
             cand check 'Check the config file and list every problem'
+            cand edit 'Open the config file in your editor (writing it first if missing), then check it'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'fdo;config;help;path'= {
@@ -376,6 +387,8 @@ set edit:completion:arg-completer[fdo] = {|@words|
         &'fdo;config;help;init'= {
         }
         &'fdo;config;help;check'= {
+        }
+        &'fdo;config;help;edit'= {
         }
         &'fdo;config;help;help'= {
         }
@@ -401,7 +414,7 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand completions 'Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo'
             cand man 'Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1'
             cand tui 'Open the full-screen TUI (also plain fdo)'
-            cand config 'Show, create or check the config file'
+            cand config 'Show, create, edit or check the config file'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
         &'fdo;help;add'= {
@@ -456,12 +469,15 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand path 'Show where the config file and the database are'
             cand init 'Write a commented config file with the defaults'
             cand check 'Check the config file and list every problem'
+            cand edit 'Open the config file in your editor (writing it first if missing), then check it'
         }
         &'fdo;help;config;path'= {
         }
         &'fdo;help;config;init'= {
         }
         &'fdo;help;config;check'= {
+        }
+        &'fdo;help;config;edit'= {
         }
         &'fdo;help;help'= {
         }

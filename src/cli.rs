@@ -3,10 +3,10 @@
 
 mod args;
 mod commands;
-mod config_commands;
+pub(crate) mod config_commands;
 mod docs;
 pub(crate) mod editor;
-mod files;
+pub(crate) mod files;
 pub(crate) mod format;
 pub(crate) mod output;
 pub(crate) mod style;
@@ -123,13 +123,8 @@ fn tui(cli: Cli) -> Result<()> {
     let mut service = open_service(cli.db, &config)?;
     let colored = stream_color(cli.color, true, std::env::var_os("NO_COLOR").as_deref());
     let truecolor = tui::theme::truecolor(std::env::var_os("COLORTERM").as_deref());
-    let options = tui::Options {
-        date_format: config.date_format.clone(),
-        tz: jiff::tz::TimeZone::system(),
-        theme: tui::theme::pick(colored, truecolor),
-    };
-    let editor = editor::ShellEditor::from_env(config.editor.zip(config_path.path));
-    tui::run(&mut service, options, &editor)
+    let look = tui::theme::Look { colored, truecolor };
+    tui::run(&mut service, &config, &config_path, look)
 }
 
 /// The service over the database (`--db`, `FERRODO_DB` or the default

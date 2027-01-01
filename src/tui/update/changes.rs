@@ -6,6 +6,7 @@
 use ratatui::crossterm::event::KeyEvent;
 
 use crate::cli::output::{added, completed, deleted, edited, reopened, undid};
+use crate::config::ConfirmDelete;
 use crate::error::Result;
 use crate::model::{Priority, ShortId, TaskId};
 use crate::parse::{Change, edit_line};
@@ -93,10 +94,17 @@ fn on_selection(app: &mut App, action: Action, service: &mut TaskService) -> Res
         }
         Action::Edit => open_box(app, InputKind::Edit(id), &edit_line(&task)),
         Action::Delete => {
-            if subtasks.1 > 0 {
+            let parent = subtasks.1 > 0;
+            let ask = match app.options.confirm_delete {
+                ConfirmDelete::Always => true,
+                ConfirmDelete::WithSubtasks => parent,
+                ConfirmDelete::Never => false,
+            };
+            if ask {
                 app.mode = Mode::Confirm(ConfirmKind::Delete(id));
             } else {
-                let report = service.delete(&[id], false)?;
+                // With confirmations off, a parent goes with its subtasks.
+                let report = service.delete(&[id], parent)?;
                 changed(app, service, task.id, &deleted(&report))?;
             }
         }
@@ -220,7 +228,7 @@ fn submit(app: &mut App, kind: InputKind, service: &mut TaskService) -> Result<(
             if !select_task(app, task.id) {
                 text.push_str(" (not in this view)");
             }
-            app.message = Some(Message::info(format!("{text} · u to undo")));
+            app.message = Some(Message::info(format!("{text}{}", app.undo_hint())));
         }
     }
     Ok(())
@@ -262,7 +270,8 @@ fn changed(
     if let Some(task) = task.into() {
         select_task(app, task);
     }
-    app.message = Some(Message::info(format!("{} · u to undo", lines.join(" · "))));
+    let hint = app.undo_hint();
+    app.message = Some(Message::info(format!("{}{hint}", lines.join(" · "))));
     Ok(())
 }
 
@@ -547,6 +556,33 @@ mod tests {
     }
 
     #[test]
+    fn confirm_delete_always_asks_even_without_subtasks() {
+        let (_tmp, mut s, mut app) = ready();
+        app.options.confirm_delete = ConfirmDelete::Always;
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::Delete]);
+        assert_eq!(app.mode, Mode::Confirm(ConfirmKind::Delete(sid(1))));
+        assert!(by_short_id(&mut s, 1).is_some());
+        run(&mut app, &mut s, &[Action::ConfirmYes]);
+        assert!(by_short_id(&mut s, 1).is_none());
+        assert_eq!(message(&app), Some("deleted 1 · u to undo"));
+    }
+
+    #[test]
+    fn confirm_delete_never_deletes_a_parent_at_once() {
+        let (_tmp, mut s, mut app) = ready();
+        app.options.confirm_delete = ConfirmDelete::Never;
+        select(&mut app, 2);
+        run(&mut app, &mut s, &[Action::Delete]);
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(by_short_id(&mut s, 2).is_none());
+        assert_eq!(
+            message(&app),
+            Some("deleted 2 (with subtasks 3 4) · u to undo")
+        );
+    }
+
+    #[test]
     fn n_in_confirm_cancels() {
         let (_tmp, mut s, mut app) = ready();
         select(&mut app, 2);
@@ -622,6 +658,20 @@ mod tests {
         assert!(is_error(&app));
         assert_eq!(message(&app), Some("task 2 has subtasks"));
         assert_eq!(parent_of(&mut s, 2), None);
+    }
+
+    #[test]
+    fn the_undo_hint_follows_the_keys() {
+        let (_tmp, mut s, mut app) = ready();
+        app.undo_key = Some("U".to_string());
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::ToggleDone]);
+        assert_eq!(message(&app), Some("completed 1 · U to undo"));
+        app.undo_key = None;
+        run(&mut app, &mut s, &[Action::Undo]);
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::ToggleDone]);
+        assert_eq!(message(&app), Some("completed 1"));
     }
 
     #[test]

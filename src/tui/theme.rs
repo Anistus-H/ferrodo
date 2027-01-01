@@ -8,6 +8,27 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::BorderType;
 
 use crate::cli::style::Role;
+use crate::config::{Accent, BorderStyle, ColorKey, ColorValue, Config, ThemeName};
+
+/// What the terminal can show, decided at start-up: colour at all
+/// (`NO_COLOR`, `--color`), and 24-bit colour (`COLORTERM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub colored: bool,
+    pub truecolor: bool,
+}
+
+/// The named accents' shades: (name, on dark themes, on light themes).
+const ACCENTS: [(&str, u32, u32); 8] = [
+    ("steel-blue", 0x6c_9fd8, 0x2f_64a8),
+    ("teal", 0x4f_b8b0, 0x1c_7f78),
+    ("emerald", 0x5c_c489, 0x23_804d),
+    ("violet", 0xa7_8bfa, 0x6d_4fc9),
+    ("rose", 0xf0_7a9a, 0xc0_3a62),
+    ("amber", 0xe6_b450, 0x9a_6700),
+    ("ice", 0x8f_d3f0, 0x1f_7aa8),
+    ("orange", 0xe0_7a3f, 0xc2_541c),
+];
 
 /// A TUI theme: what each [`Role`] looks like, plus the colours of the
 /// screen itself. Modern themes paint a background and use rounded boxes
@@ -43,6 +64,8 @@ pub(crate) struct Theme {
     pub blue: Color,
     pub magenta: Color,
     pub cyan: Color,
+    /// `[colors]`: what replaces the theme's colours.
+    pub overrides: Vec<(ColorKey, Color)>,
 }
 
 /// `0xrrggbb` as a colour.
@@ -77,7 +100,86 @@ impl Theme {
             blue: c(12),
             magenta: c(13),
             cyan: c(14),
+            overrides: Vec::new(),
         }
+    }
+
+    /// The theme the config asks for, on a terminal that can show `look`:
+    /// no colour at all without colour; `auto` is ferrodo dark with 24-bit
+    /// colour, else `terminal`; a named theme is used as asked. Then the
+    /// accent, borders and `[colors]`.
+    pub(crate) fn build(config: &Config, look: Look) -> Self {
+        let mut theme = if look.colored {
+            match config.theme {
+                ThemeName::Auto if look.truecolor => Self::ferrodo_dark(),
+                ThemeName::Auto | ThemeName::Terminal => Self::terminal(),
+                ThemeName::FerrodoDark => Self::ferrodo_dark(),
+                ThemeName::FerrodoLight => Self::ferrodo_light(),
+                ThemeName::CatppuccinMocha => Self::catppuccin_mocha(),
+                ThemeName::TokyoNight => Self::tokyo_night(),
+            }
+        } else {
+            Self::monochrome()
+        };
+        if let Some(borders) = config.borders {
+            theme.borders = match borders {
+                BorderStyle::Rounded => BorderType::Rounded,
+                BorderStyle::Plain => BorderType::Plain,
+                BorderStyle::Thick => BorderType::Thick,
+                BorderStyle::Double => BorderType::Double,
+                BorderStyle::Solid => BorderType::QuadrantOutside,
+            };
+        }
+        if !theme.colored {
+            return theme;
+        }
+        if theme.modern
+            && let Some(accent) = config.accent
+        {
+            let light = theme.name == "ferrodo light";
+            theme.accent = match accent {
+                Accent::Named(name) => ACCENTS
+                    .iter()
+                    .find(|(accent, _, _)| *accent == name)
+                    .map_or(theme.accent, |(_, dark, bright)| {
+                        rgb(if light { *bright } else { *dark })
+                    }),
+                Accent::Rgb(r, g, b) => Color::Rgb(r, g, b),
+            };
+        }
+        for &(key, value) in &config.colors {
+            let color = match value {
+                ColorValue::Ansi(n) => Color::Indexed(n),
+                ColorValue::Rgb(r, g, b) => Color::Rgb(r, g, b),
+            };
+            match key {
+                ColorKey::Background => theme.bg = color,
+                ColorKey::Panel => theme.surface = color,
+                ColorKey::Selection => theme.sel = color,
+                ColorKey::Border => theme.border = color,
+                ColorKey::Text => theme.text = color,
+                ColorKey::Muted => theme.muted = color,
+                ColorKey::Accent => theme.accent = color,
+                _ => {}
+            }
+            theme.overrides.push((key, color));
+        }
+        theme
+    }
+
+    /// Whether panes share border lines (the `terminal` look with plain
+    /// borders) rather than each having its own box.
+    pub(crate) fn joined(&self) -> bool {
+        !self.modern && self.borders == BorderType::Plain
+    }
+
+    /// The `[colors]` colour for `key`, if set.
+    fn over(&self, key: ColorKey) -> Option<Color> {
+        self.overrides
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == key)
+            .map(|(_, color)| *color)
     }
 
     /// The default: graphite with a steel-blue accent.
@@ -92,8 +194,6 @@ impl Theme {
         )
     }
 
-    // Chosen with the `ui.theme` setting, which comes with the settings work.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn ferrodo_light() -> Self {
         Self::modern(
             "ferrodo light",
@@ -105,8 +205,6 @@ impl Theme {
         )
     }
 
-    // Chosen with the `ui.theme` setting, which comes with the settings work.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn catppuccin_mocha() -> Self {
         Self::modern(
             "Catppuccin Mocha",
@@ -118,8 +216,6 @@ impl Theme {
         )
     }
 
-    // Chosen with the `ui.theme` setting, which comes with the settings work.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn tokyo_night() -> Self {
         Self::modern(
             "Tokyo Night",
@@ -154,6 +250,7 @@ impl Theme {
             blue: Color::Blue,
             magenta: Color::Magenta,
             cyan: Color::Cyan,
+            overrides: Vec::new(),
         }
     }
 
@@ -165,9 +262,8 @@ impl Theme {
         }
     }
 
-    /// The built-in themes, in the order a future setting lists them.
-    // Chosen with the `ui.theme` setting, which comes with the settings work.
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// The built-in themes, in `ui.theme`'s order.
+    #[cfg(test)]
     pub(crate) fn all() -> [Self; 5] {
         [
             Self::ferrodo_dark(),
@@ -189,6 +285,26 @@ impl Theme {
 
     /// What `role` looks like.
     pub(crate) fn role(&self, role: Role) -> Style {
+        let key = match role {
+            Role::Overdue => Some(ColorKey::Overdue),
+            Role::DueToday => Some(ColorKey::Today),
+            Role::PriorityHigh => Some(ColorKey::PriorityHigh),
+            Role::PriorityMed => Some(ColorKey::PriorityMed),
+            Role::PriorityLow => Some(ColorKey::PriorityLow),
+            Role::Project => Some(ColorKey::Project),
+            Role::Tag => Some(ColorKey::Tag),
+            Role::Success => Some(ColorKey::Success),
+            Role::ErrorLabel => Some(ColorKey::Error),
+            _ => None,
+        };
+        if let Some(color) = key.and_then(|key| self.over(key)) {
+            let style = self.fg(color);
+            return if role == Role::ErrorLabel {
+                style.add_modifier(Modifier::BOLD)
+            } else {
+                style
+            };
+        }
         match role {
             Role::Plain => Style::new(),
             Role::Header | Role::Title => Style::new().add_modifier(Modifier::BOLD),
@@ -212,7 +328,9 @@ impl Theme {
 
     /// Secondary text: the muted colour, or dim in `terminal`.
     pub(crate) fn muted(&self) -> Style {
-        if self.modern {
+        if let Some(color) = self.over(ColorKey::Muted) {
+            self.fg(color)
+        } else if self.modern {
             self.fg(self.muted)
         } else {
             Style::new().add_modifier(Modifier::DIM)
@@ -221,7 +339,9 @@ impl Theme {
 
     /// The selected row: a tinted background, or reversed in `terminal`.
     pub(crate) fn selection(&self) -> Style {
-        if self.modern && self.colored {
+        if let Some(color) = self.over(ColorKey::Selection).filter(|_| self.colored) {
+            Style::new().bg(color)
+        } else if self.modern && self.colored {
             Style::new().bg(self.sel)
         } else {
             Style::new().add_modifier(Modifier::REVERSED)
@@ -231,21 +351,13 @@ impl Theme {
     /// The focused pane's title and the selection marker: the accent
     /// colour, or bold in `terminal`.
     pub(crate) fn accent_style(&self) -> Style {
-        if self.modern {
+        if let Some(color) = self.over(ColorKey::Accent) {
+            self.fg(color).add_modifier(Modifier::BOLD)
+        } else if self.modern {
             self.fg(self.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::new().add_modifier(Modifier::BOLD)
         }
-    }
-}
-
-/// The theme to draw with: no colour at all when colour is off, `terminal`
-/// when the terminal can't show 24-bit colour, else ferrodo dark.
-pub(crate) fn pick(colored: bool, truecolor: bool) -> Theme {
-    match (colored, truecolor) {
-        (false, _) => Theme::monochrome(),
-        (true, false) => Theme::terminal(),
-        (true, true) => Theme::ferrodo_dark(),
     }
 }
 
@@ -259,6 +371,7 @@ pub(crate) fn truecolor(colorterm: Option<&OsStr>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
 
     const ROLES: [Role; 20] = [
         Role::Plain,
@@ -283,15 +396,112 @@ mod tests {
         Role::HintLabel,
     ];
 
+    fn look(colored: bool, truecolor: bool) -> Look {
+        Look { colored, truecolor }
+    }
+
+    fn config(text: &str) -> Config {
+        Config::parse(text).unwrap()
+    }
+
     #[test]
-    fn pick_follows_color_and_truecolor() {
-        assert_eq!(pick(true, true).name, "ferrodo dark");
-        assert_eq!(pick(true, false).name, "terminal");
-        let mono = pick(false, true);
-        assert_eq!(mono.name, "terminal");
+    fn build_picks_the_theme() {
+        let auto = Config::default();
+        assert_eq!(Theme::build(&auto, look(true, true)).name, "ferrodo dark");
+        assert_eq!(Theme::build(&auto, look(true, false)).name, "terminal");
+        // A theme the user names is used even without 24-bit colour.
+        let tokyo = config("[ui]\ntheme = \"tokyo-night\"");
+        assert_eq!(Theme::build(&tokyo, look(true, false)).name, "Tokyo Night");
+        let names = [
+            ("ferrodo-dark", "ferrodo dark"),
+            ("ferrodo-light", "ferrodo light"),
+            ("catppuccin-mocha", "Catppuccin Mocha"),
+            ("tokyo-night", "Tokyo Night"),
+            ("terminal", "terminal"),
+        ];
+        for (setting, name) in names {
+            let chosen = config(&format!("[ui]\ntheme = \"{setting}\""));
+            assert_eq!(Theme::build(&chosen, look(true, true)).name, name);
+        }
+        // No colour wins over everything.
+        let loud = config("[ui]\ntheme = \"tokyo-night\"\n[colors]\noverdue = \"red\"");
+        let mono = Theme::build(&loud, look(false, true));
         assert!(!mono.colored);
-        assert!(!pick(false, false).colored);
-        assert!(pick(true, false).colored);
+        assert_eq!(mono.role(Role::Overdue).fg, None);
+    }
+
+    #[test]
+    fn named_accent_uses_the_themes_shade() {
+        let dark = config("[ui]\naccent = \"teal\"");
+        assert_eq!(
+            Theme::build(&dark, look(true, true)).accent,
+            Color::Rgb(0x4f, 0xb8, 0xb0)
+        );
+        let light = config("[ui]\ntheme = \"ferrodo-light\"\naccent = \"teal\"");
+        assert_eq!(
+            Theme::build(&light, look(true, true)).accent,
+            Color::Rgb(0x1c, 0x7f, 0x78)
+        );
+        let own = config("[ui]\naccent = \"#ff8800\"");
+        assert_eq!(
+            Theme::build(&own, look(true, true)).accent,
+            Color::Rgb(0xff, 0x88, 0x00)
+        );
+        let terminal = config("[ui]\ntheme = \"terminal\"\naccent = \"teal\"");
+        assert_eq!(Theme::build(&terminal, look(true, true)), Theme::terminal());
+        // [colors] accent beats ui.accent.
+        let both = config("[ui]\naccent = \"teal\"\n[colors]\naccent = \"#010203\"");
+        assert_eq!(
+            Theme::build(&both, look(true, true)).accent,
+            Color::Rgb(1, 2, 3)
+        );
+    }
+
+    #[test]
+    fn borders_setting() {
+        let styles = [
+            ("rounded", BorderType::Rounded),
+            ("plain", BorderType::Plain),
+            ("thick", BorderType::Thick),
+            ("double", BorderType::Double),
+            ("solid", BorderType::QuadrantOutside),
+        ];
+        for (setting, style) in styles {
+            let chosen = config(&format!("[ui]\nborders = \"{setting}\""));
+            let theme = Theme::build(&chosen, look(true, true));
+            assert_eq!(theme.borders, style);
+            assert!(!theme.joined());
+        }
+        let terminal = Theme::build(&config("[ui]\ntheme = \"terminal\""), look(true, true));
+        assert!(terminal.joined());
+        let boxed = config("[ui]\ntheme = \"terminal\"\nborders = \"rounded\"");
+        assert!(!Theme::build(&boxed, look(true, true)).joined());
+        assert!(!Theme::build(&boxed, look(false, true)).joined());
+    }
+
+    #[test]
+    fn colors_override_only_what_they_name() {
+        let chosen = config(
+            "[colors]\noverdue = \"green\"\nbackground = \"#000000\"\nproject = \"bright-cyan\"",
+        );
+        let t = Theme::build(&chosen, look(true, true));
+        let base = Theme::ferrodo_dark();
+        assert_eq!(t.role(Role::Overdue).fg, Some(Color::Indexed(2)));
+        assert_eq!(t.role(Role::PriorityHigh).fg, Some(base.red));
+        assert_eq!(t.role(Role::Project).fg, Some(Color::Indexed(14)));
+        assert_eq!(t.bg, Color::Rgb(0, 0, 0));
+        assert_eq!(t.surface, base.surface);
+        // In terminal, the text colours and the muted, selection and
+        // accent ones apply.
+        let terminal = config(
+            "[ui]\ntheme = \"terminal\"\n[colors]\ntag = \"red\"\nmuted = \"gray\"\n\
+             selection = \"blue\"\naccent = \"yellow\"",
+        );
+        let t = Theme::build(&terminal, look(true, false));
+        assert_eq!(t.role(Role::Tag).fg, Some(Color::Indexed(1)));
+        assert_eq!(t.muted().fg, Some(Color::Indexed(8)));
+        assert_eq!(t.selection().bg, Some(Color::Indexed(4)));
+        assert_eq!(t.accent_style().fg, Some(Color::Indexed(3)));
     }
 
     #[test]

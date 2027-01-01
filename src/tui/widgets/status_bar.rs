@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::cli::style::Role;
+use crate::tui::action::Action;
 use crate::tui::app::{App, InputKind, Mode};
 use crate::tui::keymap::Keymap;
 
@@ -36,7 +37,9 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             Style::new().add_modifier(Modifier::REVERSED)
         }
     };
-    let (inner, mut left, right) = if theme.modern {
+    // Its own bar, or the bottom of the joined look's frame.
+    let boxed = !theme.joined();
+    let (inner, mut left, right) = if boxed {
         if theme.colored {
             let base = Style::new().bg(theme.surface).fg(theme.text);
             frame.render_widget(Block::new().style(base), area);
@@ -73,7 +76,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             right.push(Span::styled(format!(" {name} "), style));
             right.push(Span::raw(" "));
         }
-        right.push(Span::styled(" ? help ", theme.muted()));
+        right.extend(help_hint(app, keymap, true));
         (area, left, right)
     } else {
         let block = Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM);
@@ -85,7 +88,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             let text = format!("showing {}   ", toggles.join(" · "));
             right.push(Span::styled(text, theme.role(Role::HintLabel)));
         }
-        right.push(Span::styled("? help  ", theme.muted()));
+        right.extend(help_hint(app, keymap, false));
         let mode_style = Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD);
         right.push(Span::styled(format!(" {mode} "), mode_style));
         (inner, left, right)
@@ -139,4 +142,15 @@ fn message(app: &App, keymap: &Keymap) -> Vec<Span<'static>> {
             .map(|key| vec![Span::raw(format!("{key}…"))])
             .unwrap_or_default(),
     }
+}
+
+/// `? help`, with the key help is bound to now; nothing when it has none.
+fn help_hint(app: &App, keymap: &Keymap, boxed: bool) -> Option<Span<'static>> {
+    let key = keymap.key_name(Action::Help)?;
+    let text = if boxed {
+        format!(" {key} help ")
+    } else {
+        format!("{key} help  ")
+    };
+    Some(Span::styled(text, app.options.theme.muted()))
 }

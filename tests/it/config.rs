@@ -7,7 +7,7 @@ fn broken_config_stops_commands() {
     let home = Home::new();
     let file = home.config("[ui]\nsidebr = 1\n");
     let expected = format!(
-        "error: {}:2:1: unknown key \"sidebr\" in [ui]\nhint: run 'fdo config check' to check it\n",
+        "error: {}:2:1: unknown key \"sidebr\" in [ui] (did you mean \"sidebar\"?)\nhint: run 'fdo config check' to check it\n",
         file.display()
     );
     for args in [&["list"][..], &["-q", "add", "x"][..]] {
@@ -237,7 +237,7 @@ fn config_check_reports() {
         .code(1)
         .stdout("")
         .stderr(format!(
-            "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+            "error: {shown}:2:1: unknown key \"sidebr\" in [ui] (did you mean \"sidebar\"?)\n\
              error: {shown}:3:1: unknown key \"zz\" in [ui]\n"
         ));
     home.fdo()
@@ -355,4 +355,40 @@ fn named_config_hint_keeps_the_flag() {
             "hint: run 'fdo --config {} config check' to check it\n",
             broken.display()
         )));
+}
+
+#[test]
+fn config_edit_checks_after_editing() {
+    let home = Home::new();
+    let file = default_config(&home);
+    // No file yet: it's written from the template, then opened.
+    home.fdo()
+        .env("VISUAL", "true")
+        .args(["config", "edit"])
+        .assert()
+        .success()
+        .stdout(format!("config ok: {}\n", file.display()));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("[keys]"));
+    // A mistake made in the editor is reported (exit 1).
+    home.fdo()
+        .env(
+            "VISUAL",
+            "sh -c 'printf \"[ui]\\ntheme = 1\\n\" > \"$1\"' sh",
+        )
+        .args(["config", "edit"])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains(
+            "2:9: theme must be a string, one of auto",
+        ));
+    // The editor still opens when the file is broken (it's what fixes it).
+    home.fdo()
+        .env(
+            "VISUAL",
+            "sh -c 'printf \"[ui]\\ntheme = \\\"terminal\\\"\\n\" > \"$1\"' sh",
+        )
+        .args(["config", "edit"])
+        .assert()
+        .success()
+        .stdout(format!("config ok: {}\n", file.display()));
 }

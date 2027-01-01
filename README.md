@@ -12,14 +12,16 @@
 [![CI](https://github.com/Anistus-H/ferrodo/actions/workflows/ci.yml/badge.svg)](https://github.com/Anistus-H/ferrodo/actions/workflows/ci.yml)
 [![License](https://img.shields.io/crates/l/ferrodo.svg)](#license)
 
-<img src="docs/demo/demo.gif" alt="ferrodo demo: adding tasks with a project, tag, priority, due date, subtask, note and repeat, then listing, showing, completing and undoing">
+<img src="docs/demo/tui.gif" alt="the ferrodo TUI: moving through views, grouping by project, adding, completing and undoing a task, searching, switching themes through the config with ,, and the key help">
 
-[Install](#install) · [Quick start](#quick-start) · [Usage](#usage) · [Configuration](#configuration)
+[Install](#install) · [Quick start](#quick-start) · [The TUI](#the-tui) · [Usage](#usage) · [Configuration](#configuration)
 
 </div>
 
 ## Features
 
+- **A full-screen TUI**: run `fdo` to browse, add, edit, complete and search tasks with the
+  keyboard, in one of five themes.
 - **One-line quick add**: `fdo add Fix login bug @work +backend p:h due:fri` sets the project,
   tag, priority and due date in one go.
 - **Natural dates**: `today`, `tomorrow`, `fri`, `+3d`, `+2w` or `2026-10-20`.
@@ -94,6 +96,88 @@ fdo undo                               # changed your mind
 ```
 
 Every task gets a short number (`1`, `2`, …) to refer to it. Numbers are never reused.
+
+<img src="docs/demo/demo.gif" alt="ferrodo on the command line: adding tasks with a project, tag, priority, due date, subtask, note and repeat, then listing, showing, completing and undoing">
+
+## The TUI
+
+Run `fdo` (or `fdo tui`) for the full-screen view: your views, projects and tags on the left, the
+tasks in the middle, the selected task's details on the right. Changes made with `fdo` commands in
+another terminal show up within a second.
+
+Press `?` for every key. Keys written together (`gg`, `dd`) are pressed one after the other;
+`j | ↓` means either key.
+
+<details>
+<summary><b>All keys</b></summary>
+
+**Move**
+
+| Keys | Action |
+|---|---|
+| `j` `↓` | move down |
+| `k` `↑` | move up |
+| `gg` `home` | top |
+| `G` `end` | bottom |
+| `ctrl-d` | half a page down |
+| `ctrl-u` | half a page up |
+| `h` `←` | pane to the left |
+| `l` `→` | pane to the right |
+| `tab` | next pane |
+| `backtab` | previous pane |
+| `enter` | open a view / fold subtasks |
+
+**Change**
+
+| Keys | Action |
+|---|---|
+| `x` | done / reopen |
+| `a` | add a task |
+| `A` | add a subtask |
+| `e` | edit |
+| `n` | notes in your editor |
+| `dd` | delete |
+| `p` | cycle priority |
+| `>` | make a subtask |
+| `<` | promote |
+| `u` | undo |
+
+**Find**
+
+| Keys | Action |
+|---|---|
+| `/` | search |
+| `esc` | clear the search |
+| `1 … 5` | Today Upcoming Inbox All Done |
+| `@` | go to a project |
+| `+` | go to a tag |
+
+**Show**
+
+| Keys | Action |
+|---|---|
+| `.` | show / hide done tasks |
+| `o` | group by project |
+| `t` | show / hide tags |
+| `[` | hide / show the sidebar |
+| `]` | hide / show the detail |
+
+**General**
+
+| Keys | Action |
+|---|---|
+| `,,` | edit the settings |
+| `?` | this help |
+| `q` | quit |
+
+In the add and edit box: `enter` saves, `esc` cancels, and `←` `→` `home` `end` `ctrl-a` `ctrl-e`
+`ctrl-w` `ctrl-u` `backspace` `delete` edit the line. `ctrl-c` always quits.
+
+</details>
+
+`,,` opens your config file in your editor; when you save and close it, the TUI applies the
+changes at once (a mistake keeps the old settings and says where it is). See
+[Configuration](#configuration) for the themes, colours and keys you can set.
 
 ## Usage
 
@@ -191,6 +275,7 @@ ferrodo works without a config file. To change a setting:
 
 ```sh
 fdo config init                        # write a commented config file with the defaults
+fdo config edit                        # open it in your editor, then check it
 fdo config path                        # where the config file and the database are
 fdo config check                       # check the file; every mistake with its line and column
 ```
@@ -209,7 +294,31 @@ undo_depth = 100               # how far fdo undo can go back (1 to 10000)
 [ui]
 date_format = "%b %d"          # strftime format for dates, e.g. "%d/%m"
 show_done_subtasks = true      # list done subtasks under their parent
+theme = "auto"                 # the TUI's colours, see below
+# accent = "teal"              # the TUI's accent; unset keeps the theme's
+# borders = "thick"            # rounded, plain, thick, double or solid
+sidebar = true                 # start the TUI with the sidebar shown
+detail_pane = "auto"           # "auto", "always" or "never"
+auto_detail_min_width = 110    # with "auto", the narrowest screen that shows it
+confirm_delete = "with-subtasks"  # when deleting in the TUI asks: "always", "with-subtasks", "never"
+
+[colors]                       # replace single colours of the TUI's theme
+# overdue = "#e06c75"          # a colour name ("red", "bright-blue", "gray", ...) or "#rrggbb"
+
+[keys]                         # the TUI's keys; list only what you change
+# quit = ["Q"]
+# delete = ["d d", "ctrl-x"]   # in the config, keys pressed in a row are separated by spaces
 ```
+
+**Themes**: `auto` (ferrodo dark when your terminal shows 24-bit colour, else `terminal`),
+`ferrodo-dark`, `ferrodo-light`, `catppuccin-mocha`, `tokyo-night`, and `terminal`, which uses
+your terminal's own 16 colours. **Accents**: `steel-blue`, `teal`, `emerald`, `violet`, `rose`,
+`amber`, `ice`, `orange`, or `#rrggbb`. **Colours** you can set in `[colors]`: `background`,
+`panel`, `selection`, `border`, `text`, `muted`, `accent`, `overdue`, `today`, `priority_high`,
+`priority_med`, `priority_low`, `project`, `tag`, `success`, `error` (with the `terminal` theme,
+`background` has no effect, and `panel`, `border` and `text` apply only when `borders` isn't
+`plain`). `fdo config init` writes every key
+action with its default keys, so you can see them before changing one.
 
 `--db` / `FERRODO_DB` and `--config` / `FERRODO_CONFIG` point fdo at another database or config
 file. `NO_COLOR` turns colors off.
@@ -250,8 +359,8 @@ Everything is in one SQLite database, `~/.local/share/ferrodo/ferrodo.db` (or un
 
 ## Status
 
-The command line is complete. A full-screen terminal UI is planned for 0.2.0. See the
-[changelog](CHANGELOG.md) for what each release changed.
+The command line and the full-screen TUI are complete. See the [changelog](CHANGELOG.md) for what
+each release changed.
 
 ## Contributing
 

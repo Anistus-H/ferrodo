@@ -177,6 +177,47 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
+impl ShellEditor {
+    /// Opens the file at `path` itself in the editor (the config file).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Editor`] when no editor is found, it can't be started or it
+    /// exits with an error.
+    pub(crate) fn edit_file(&self, path: &Path) -> Result<()> {
+        let (command, hint) = self.command()?;
+        // Edited in place, so a save before the error stands.
+        run(&command, &hint, path, "the file may have been saved")
+    }
+}
+
+/// Runs `command` on the file at `path`, through `sh -c`; `after_error`
+/// says what became of the file when the editor fails.
+fn run(command: &str, hint: &str, path: &Path, after_error: &str) -> Result<()> {
+    let cannot_run = || Error::Editor {
+        reason: format!("cannot run the editor \"{command}\""),
+        hint: Some(hint.to_string()),
+    };
+    // `"$@"` passes the file as one argument, after whatever arguments
+    // the command itself has.
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{command} \"$@\""))
+        .arg("sh")
+        .arg(path)
+        .status()
+        .map_err(|_| cannot_run())?;
+    match status.code() {
+        Some(0) => Ok(()),
+        // The shell's "not executable" and "not found".
+        Some(126 | 127) => Err(cannot_run()),
+        _ => Err(Error::Editor {
+            reason: format!("the editor exited with an error; {after_error}"),
+            hint: None,
+        }),
+    }
+}
+
 impl NoteEditor for ShellEditor {
     fn edit(&self, initial: &str, name: &str) -> Result<Option<Draft>> {
         let (command, hint) = self.command()?;
@@ -191,30 +232,7 @@ impl NoteEditor for ShellEditor {
             context: "cannot create a temporary file for the notes".to_string(),
             source,
         })?;
-        let cannot_run = || Error::Editor {
-            reason: format!("cannot run the editor \"{command}\""),
-            hint: Some(hint.clone()),
-        };
-        // `"$@"` passes the file as one argument, after whatever arguments
-        // the command itself has.
-        let status = Command::new("sh")
-            .arg("-c")
-            .arg(format!("{command} \"$@\""))
-            .arg("sh")
-            .arg(&*file)
-            .status()
-            .map_err(|_| cannot_run())?;
-        match status.code() {
-            Some(0) => {}
-            // The shell's "not executable" and "not found".
-            Some(126 | 127) => return Err(cannot_run()),
-            _ => {
-                return Err(Error::Editor {
-                    reason: "the editor exited with an error; nothing was changed".to_string(),
-                    hint: None,
-                });
-            }
-        }
+        run(&command, &hint, &file, "nothing was changed")?;
         // Read by path: many editors save by replacing the file.
         let bytes = std::fs::read(&*file).map_err(|source| Error::Io {
             context: "cannot read the notes file".to_string(),
@@ -413,6 +431,20 @@ mod tests {
         );
         assert!(shown.starts_with("fdo-12-"), "{shown}");
         assert!(shown.ends_with(".md 600"), "{shown}");
+    }
+
+    #[test]
+    fn a_failed_edit_of_a_file_may_have_saved_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "x").unwrap();
+        let err = ShellEditor::with_command("false")
+            .edit_file(&file)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the editor exited with an error; the file may have been saved"
+        );
     }
 
     #[test]

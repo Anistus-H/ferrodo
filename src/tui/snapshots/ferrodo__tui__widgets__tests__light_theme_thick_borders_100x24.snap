@@ -1,0 +1,29 @@
+---
+source: src/tui/widgets.rs
+assertion_line: 750
+expression: terminal.backend()
+---
+"┏ Views ━━━━━━━━━━━━━┓┏ Today (2) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓"
+"┃ ▌ Today          2 ┃┃▌● ○ Fix login bug                                             work  Oct 04 ┃"
+"┃   Upcoming       3 ┃┃   ○ Write tests 1/2                                           work   today ┃"
+"┃   Inbox          1 ┃┃   ├ ✓ unit                                                                 ┃"
+"┃   All            6 ┃┃   └ ○ integration                                                   Oct 15 ┃"
+"┃   Done             ┃┃                                                                            ┃"
+"┃ PROJECTS           ┃┃                                                                            ┃"
+"┃   home           1 ┃┃                                                                            ┃"
+"┃   travel         1 ┃┃                                                                            ┃"
+"┃   work           3 ┃┃                                                                            ┃"
+"┃ TAGS               ┃┃                                                                            ┃"
+"┃   +backend       1 ┃┃                                                                            ┃"
+"┃   +trip          1 ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┃                    ┃┃                                                                            ┃"
+"┗━━━━━━━━━━━━━━━━━━━━┛┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛"
+" NORMAL  1/4                                                                                 ? help "
