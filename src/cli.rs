@@ -126,7 +126,7 @@ fn tui(cli: Cli) -> Result<()> {
     let look = tui::theme::Look { colored, truecolor };
     let options = tui::Options::new(&config, look, jiff::tz::TimeZone::system());
     let editor = editor::ShellEditor::from_env(config.editor.zip(config_path.path));
-    tui::run(&mut service, options, &editor)
+    tui::run(&mut service, options, &config.keys, &editor)
 }
 
 /// The service over the database (`--db`, `FERRODO_DB` or the default

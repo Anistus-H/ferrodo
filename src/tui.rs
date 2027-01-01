@@ -21,6 +21,7 @@ use ratatui::layout::Rect;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
 use crate::cli::editor::NoteEditor;
+use crate::config::Keys;
 use crate::error::{Error, Result};
 use crate::service::TaskService;
 use action::{Action, Effect};
@@ -125,6 +126,7 @@ const STOP_SIGNALS: [i32; 4] = [SIGTERM, SIGHUP, SIGINT, SIGQUIT];
 pub(crate) fn run(
     service: &mut TaskService,
     options: Options,
+    keys: &Keys,
     editor: &dyn NoteEditor,
 ) -> Result<()> {
     let io_error = |context: &str| {
@@ -149,7 +151,8 @@ pub(crate) fn run(
         .size()
         .map_err(io_error("cannot read the terminal size"))?;
     let mut app = App::new(service, options, (size.width, size.height))?;
-    let mut keymap = Keymap::default();
+    let mut keymap = Keymap::new(keys);
+    app.help_len = keymap.help_rows().len();
     let mut screen = TerminalScreen { terminal, editor };
     let outcome = event_loop(&mut app, &mut keymap, service, &mut screen, &|| {
         flags

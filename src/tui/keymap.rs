@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::config::{self, KeyPress, Keys};
 use crate::tui::action::Action;
 use crate::tui::app::Mode;
 
@@ -80,179 +81,133 @@ pub(crate) struct Keymap {
 }
 
 impl Default for Keymap {
-    /// The default keys (design table, spec §13.2 and D32).
+    /// The default keys (spec §13.2, D32, D33).
     fn default() -> Self {
-        let mut entries = movement_entries();
-        entries.extend(editing_entries());
-        entries.extend(view_entries());
+        Self::new(&Keys::default())
+    }
+}
+
+/// Every action: its name in `[keys]`, what it does, and its help line, in
+/// the help's order (the config's `ACTIONS` order).
+pub(crate) const HELP: [(&str, Action, &str); 38] = [
+    ("move_down", Action::MoveDown, "move down"),
+    ("move_up", Action::MoveUp, "move up"),
+    ("top", Action::Top, "top"),
+    ("bottom", Action::Bottom, "bottom"),
+    ("half_page_down", Action::HalfPageDown, "half a page down"),
+    ("half_page_up", Action::HalfPageUp, "half a page up"),
+    ("focus_left", Action::FocusLeft, "pane to the left"),
+    ("focus_right", Action::FocusRight, "pane to the right"),
+    ("focus_next", Action::FocusNext, "next pane"),
+    ("focus_prev", Action::FocusPrev, "previous pane"),
+    ("select", Action::Select, "open a view / fold subtasks"),
+    ("toggle_done", Action::ToggleDone, "done / reopen"),
+    ("add", Action::Add, "add a task"),
+    ("add_subtask", Action::AddSubtask, "add a subtask"),
+    ("edit", Action::Edit, "edit"),
+    ("edit_notes", Action::EditNotes, "notes in your editor"),
+    ("delete", Action::Delete, "delete"),
+    ("cycle_priority", Action::CyclePriority, "cycle priority"),
+    ("indent", Action::Indent, "make a subtask"),
+    ("outdent", Action::Outdent, "promote"),
+    ("undo", Action::Undo, "undo"),
+    ("search", Action::Search, "search"),
+    ("clear_search", Action::ClearSearch, "clear the search"),
+    ("view_1", Action::OpenView(0), "Today"),
+    ("view_2", Action::OpenView(1), "Upcoming"),
+    ("view_3", Action::OpenView(2), "Inbox"),
+    ("view_4", Action::OpenView(3), "All"),
+    ("view_5", Action::OpenView(4), "Done"),
+    ("pick_project", Action::PickProject, "go to a project"),
+    ("pick_tag", Action::PickTag, "go to a tag"),
+    ("show_done", Action::ShowDone, "show / hide done tasks"),
+    (
+        "group_by_project",
+        Action::GroupByProject,
+        "group by project",
+    ),
+    ("show_tags", Action::ShowTags, "show / hide tags"),
+    (
+        "toggle_sidebar",
+        Action::ToggleSidebar,
+        "hide / show the sidebar",
+    ),
+    (
+        "toggle_detail",
+        Action::ToggleDetail,
+        "hide / show the detail",
+    ),
+    ("edit_config", Action::EditConfig, "edit the settings"),
+    ("help", Action::Help, "this help"),
+    ("quit", Action::Quit, "quit"),
+];
+
+impl From<KeyPress> for Key {
+    fn from(press: KeyPress) -> Self {
+        let code = match press.code {
+            config::KeyCode::Char(c) => KeyCode::Char(c),
+            config::KeyCode::Enter => KeyCode::Enter,
+            config::KeyCode::Esc => KeyCode::Esc,
+            config::KeyCode::Tab => KeyCode::Tab,
+            config::KeyCode::BackTab => KeyCode::BackTab,
+            config::KeyCode::Backspace => KeyCode::Backspace,
+            config::KeyCode::Up => KeyCode::Up,
+            config::KeyCode::Down => KeyCode::Down,
+            config::KeyCode::Left => KeyCode::Left,
+            config::KeyCode::Right => KeyCode::Right,
+            config::KeyCode::Home => KeyCode::Home,
+            config::KeyCode::End => KeyCode::End,
+            config::KeyCode::PageUp => KeyCode::PageUp,
+            config::KeyCode::PageDown => KeyCode::PageDown,
+        };
+        let mut mods = KeyModifiers::NONE;
+        if press.ctrl {
+            mods |= KeyModifiers::CONTROL;
+        }
+        if press.alt {
+            mods |= KeyModifiers::ALT;
+        }
+        Self(code, mods)
+    }
+}
+
+impl Keymap {
+    /// The table for `keys` (the config's `[keys]`). The five views share
+    /// one help line (`1 … 5`) while they have their default keys.
+    pub(crate) fn new(keys: &Keys) -> Self {
+        let defaults = Keys::default();
+        let views_default = (1..=5).all(|n| {
+            let name = format!("view_{n}");
+            keys.get(&name) == defaults.get(&name)
+        });
+        let entries = HELP
+            .iter()
+            .map(|&(name, action, help)| {
+                let sequences: Vec<Vec<Key>> = keys
+                    .get(name)
+                    .iter()
+                    .map(|sequence| sequence.iter().map(|&press| Key::from(press)).collect())
+                    .collect();
+                let help = match action {
+                    Action::OpenView(0) if views_default => {
+                        Some(("Today Upcoming Inbox All Done", Some("1 … 5")))
+                    }
+                    Action::OpenView(_) if views_default => None,
+                    _ => Some((help, None)),
+                };
+                Entry {
+                    action,
+                    keys: sequences,
+                    help,
+                }
+            })
+            .collect();
         Self {
             entries,
             pending: None,
         }
     }
-}
 
-/// A key sequence of one key.
-fn one(key: Key) -> Vec<Key> {
-    vec![key]
-}
-
-/// A table row with its own help line.
-fn entry(action: Action, keys: Vec<Vec<Key>>, help: &'static str) -> Entry {
-    Entry {
-        action,
-        keys,
-        help: Some((help, None)),
-    }
-}
-
-/// Moving the cursor and the focus, and `enter`.
-fn movement_entries() -> Vec<Entry> {
-    vec![
-        entry(
-            Action::MoveDown,
-            vec![one(Key::ch('j')), one(Key::plain(KeyCode::Down))],
-            "move down",
-        ),
-        entry(
-            Action::MoveUp,
-            vec![one(Key::ch('k')), one(Key::plain(KeyCode::Up))],
-            "move up",
-        ),
-        entry(
-            Action::Top,
-            vec![
-                vec![Key::ch('g'), Key::ch('g')],
-                one(Key::plain(KeyCode::Home)),
-            ],
-            "top",
-        ),
-        entry(
-            Action::Bottom,
-            vec![one(Key::ch('G')), one(Key::plain(KeyCode::End))],
-            "bottom",
-        ),
-        entry(
-            Action::HalfPageDown,
-            vec![one(Key::ctrl('d'))],
-            "half a page down",
-        ),
-        entry(
-            Action::HalfPageUp,
-            vec![one(Key::ctrl('u'))],
-            "half a page up",
-        ),
-        entry(
-            Action::FocusLeft,
-            vec![one(Key::ch('h')), one(Key::plain(KeyCode::Left))],
-            "pane to the left",
-        ),
-        entry(
-            Action::FocusRight,
-            vec![one(Key::ch('l')), one(Key::plain(KeyCode::Right))],
-            "pane to the right",
-        ),
-        entry(
-            Action::FocusNext,
-            vec![one(Key::plain(KeyCode::Tab))],
-            "next pane",
-        ),
-        entry(
-            Action::FocusPrev,
-            vec![one(Key::plain(KeyCode::BackTab))],
-            "previous pane",
-        ),
-        entry(
-            Action::Select,
-            vec![one(Key::plain(KeyCode::Enter))],
-            "open a view / fold subtasks",
-        ),
-    ]
-}
-
-/// Changing tasks, undo and search (D33).
-fn editing_entries() -> Vec<Entry> {
-    vec![
-        entry(Action::ToggleDone, vec![one(Key::ch('x'))], "done / reopen"),
-        entry(Action::Add, vec![one(Key::ch('a'))], "add a task"),
-        entry(Action::AddSubtask, vec![one(Key::ch('A'))], "add a subtask"),
-        entry(Action::Edit, vec![one(Key::ch('e'))], "edit"),
-        entry(
-            Action::EditNotes,
-            vec![one(Key::ch('n'))],
-            "notes in your editor",
-        ),
-        entry(
-            Action::Delete,
-            vec![vec![Key::ch('d'), Key::ch('d')]],
-            "delete",
-        ),
-        entry(
-            Action::CyclePriority,
-            vec![one(Key::ch('p'))],
-            "cycle priority",
-        ),
-        entry(Action::Indent, vec![one(Key::ch('>'))], "make a subtask"),
-        entry(Action::Outdent, vec![one(Key::ch('<'))], "promote"),
-        entry(Action::Undo, vec![one(Key::ch('u'))], "undo"),
-        entry(Action::Search, vec![one(Key::ch('/'))], "search"),
-        entry(
-            Action::ClearSearch,
-            vec![one(Key::plain(KeyCode::Esc))],
-            "clear the search",
-        ),
-    ]
-}
-
-/// Views, pickers, toggles, panes, help and quit.
-fn view_entries() -> Vec<Entry> {
-    let mut entries = Vec::new();
-    for (i, c) in ['1', '2', '3', '4', '5'].into_iter().enumerate() {
-        entries.push(Entry {
-            action: Action::OpenView(i),
-            keys: vec![one(Key::ch(c))],
-            help: (i == 0).then_some(("Today Upcoming Inbox All Done", Some("1 … 5"))),
-        });
-    }
-    entries.extend([
-        entry(
-            Action::PickProject,
-            vec![one(Key::ch('@'))],
-            "go to a project",
-        ),
-        entry(Action::PickTag, vec![one(Key::ch('+'))], "go to a tag"),
-        entry(
-            Action::ShowDone,
-            vec![one(Key::ch('.'))],
-            "show / hide done tasks",
-        ),
-        entry(
-            Action::GroupByProject,
-            vec![one(Key::ch('o'))],
-            "group by project",
-        ),
-        entry(
-            Action::ShowTags,
-            vec![one(Key::ch('t'))],
-            "show / hide tags",
-        ),
-        entry(
-            Action::ToggleSidebar,
-            vec![one(Key::ch('['))],
-            "hide / show the sidebar",
-        ),
-        entry(
-            Action::ToggleDetail,
-            vec![one(Key::ch(']'))],
-            "hide / show the detail",
-        ),
-        entry(Action::Help, vec![one(Key::ch('?'))], "this help"),
-        entry(Action::Quit, vec![one(Key::ch('q'))], "quit"),
-    ]);
-    entries
-}
-
-impl Keymap {
     /// The action for `event` in `mode`, or `None` (an unbound key, a key
     /// release, or the first key of a sequence). `ctrl-c` quits in every
     /// mode. A sequence's second key must come within a second; any other
@@ -351,7 +306,7 @@ impl Keymap {
         self.entries
             .iter()
             .filter_map(|e| {
-                let (desc, label) = e.help?;
+                let (desc, label) = e.help.filter(|_| !e.keys.is_empty())?;
                 let keys = label.map_or_else(
                     || {
                         let names: Vec<String> = e
@@ -395,6 +350,7 @@ fn picker_action(key: Key) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Keys;
     use crate::model::ShortId;
     use crate::tui::app::{ConfirmKind, InputKind, PickKind};
 
@@ -687,5 +643,76 @@ mod tests {
         assert_eq!(find("half a page down"), Some("ctrl-d"));
         assert_eq!(find("Today Upcoming Inbox All Done"), Some("1 … 5"));
         assert_eq!(find("quit"), Some("q"));
+    }
+
+    // ---- keys from the config (TUI PR 3) ---------------------------------
+
+    fn keys(text: &str) -> Keys {
+        crate::config::Config::parse(&format!("[keys]\n{text}"))
+            .unwrap()
+            .keys
+    }
+
+    #[test]
+    fn keymap_follows_the_config() {
+        let mut map = Keymap::new(&keys("quit = \"Q\"\ndelete = \"ctrl-x\""));
+        assert_eq!(normal(&mut map, ch('Q')), Some(Action::Quit));
+        assert_eq!(normal(&mut map, ch('q')), None);
+        assert_eq!(normal(&mut map, ctrl('x')), Some(Action::Delete));
+        assert_eq!(normal(&mut map, ch('d')), None);
+        assert_eq!(map.pending(), None, "d no longer starts a sequence");
+        // Everything else keeps its default.
+        assert_eq!(normal(&mut map, ch('j')), Some(Action::MoveDown));
+    }
+
+    #[test]
+    fn comma_edits_the_config() {
+        let mut map = Keymap::default();
+        assert_eq!(normal(&mut map, ch(',')), Some(Action::EditConfig));
+        let rows = map.help_rows();
+        assert!(
+            rows.contains(&(",".to_string(), "edit the settings")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn help_shows_remapped_keys() {
+        let rows = Keymap::new(&keys("quit = [\"Q\"]")).help_rows();
+        assert!(rows.contains(&("Q".to_string(), "quit")), "{rows:?}");
+        let rows = Keymap::new(&keys("view_1 = [\"!\"]")).help_rows();
+        let views: Vec<_> = rows
+            .iter()
+            .filter(|(_, d)| ["Today", "Upcoming", "Inbox", "All", "Done"].contains(d))
+            .cloned()
+            .collect();
+        assert_eq!(
+            views,
+            [
+                ("!".to_string(), "Today"),
+                ("2".to_string(), "Upcoming"),
+                ("3".to_string(), "Inbox"),
+                ("4".to_string(), "All"),
+                ("5".to_string(), "Done"),
+            ]
+        );
+        assert!(!rows.iter().any(|(k, _)| k == "1 … 5"));
+    }
+
+    #[test]
+    fn unbound_actions_leave_the_help() {
+        let map = Keymap::new(&keys("help = []"));
+        assert!(!map.help_rows().iter().any(|(_, d)| *d == "this help"));
+        assert_eq!(
+            Keymap::default().help_rows().len() - 1,
+            map.help_rows().len()
+        );
+    }
+
+    #[test]
+    fn help_table_names_every_config_action() {
+        let names: Vec<&str> = HELP.iter().map(|(name, _, _)| *name).collect();
+        let actions: Vec<&str> = crate::config::ACTIONS.iter().map(|(a, _)| *a).collect();
+        assert_eq!(names, actions);
     }
 }

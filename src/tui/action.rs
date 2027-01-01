@@ -65,6 +65,8 @@ pub(crate) enum Action {
     InputKey(KeyEvent),
     /// `y` or `enter` in a confirmation.
     ConfirmYes,
+    /// `,`: the config file in the editor, applied on return.
+    EditConfig,
     /// No key within 250 ms: check for changes from other processes.
     Tick,
     /// The terminal's new width and height.

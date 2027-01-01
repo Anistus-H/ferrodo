@@ -104,6 +104,8 @@ pub(crate) fn update(
                 effects.push(Effect::EditNotes(task.short_id));
             }
         }
+        // Opening the config in the editor comes in a later commit.
+        Action::EditConfig => {}
         Action::Search => app.mode = Mode::Search,
         Action::ClearSearch => {
             if !app.search.text().is_empty() {
