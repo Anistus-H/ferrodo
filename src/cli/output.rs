@@ -405,7 +405,7 @@ fn row_title(row: &ViewRow, layout: Layout) -> Cell {
 
 /// The date an Upcoming row is listed under: its due date, or for a context
 /// row the earliest due date of its subtasks.
-fn upcoming_date(row: &ViewRow) -> Option<Date> {
+pub(crate) fn upcoming_date(row: &ViewRow) -> Option<Date> {
     if row.context {
         row.subtasks
             .iter()
@@ -418,7 +418,7 @@ fn upcoming_date(row: &ViewRow) -> Option<Date> {
 
 /// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027`: the weekday,
 /// unless the date `format` shows one already, then the date in `format`.
-fn date_heading(date: Date, today: Date, format: &str) -> String {
+pub(crate) fn date_heading(date: Date, today: Date, format: &str) -> String {
     let mut text = format::date(date, today, format);
     if !format::shows(format, "aAuw") {
         text = format!("{} {text}", date.strftime("%a"));

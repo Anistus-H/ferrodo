@@ -1,0 +1,616 @@
+//! The TUI's state (spec §4.3): the open view and its rows, the sidebar's
+//! counts, the selection, which panes show, and the session toggles.
+//! Rendering reads it; only `update` changes it.
+
+use std::collections::HashSet;
+
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+
+use crate::cli::output::{date_heading, upcoming_date};
+use crate::error::Result;
+use crate::model::{Task, TaskId};
+use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
+use crate::tui::theme::Theme;
+
+/// A pane that can have the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pane {
+    Sidebar,
+    List,
+    Detail,
+}
+
+/// What the `@` / `+` picker lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickKind {
+    Project,
+    Tag,
+}
+
+/// What keys currently do (spec §13.3; PR 2 adds the input modes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Normal,
+    Help,
+    Picker(PickKind),
+}
+
+/// A line of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SideItem {
+    /// `Projects` or `Tags`.
+    Heading(&'static str),
+    /// A view with its count (none for Done).
+    View(View, Option<usize>),
+}
+
+/// What a heading in the task list stands for (it decides its colour).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeadingKind {
+    /// An Upcoming day.
+    Date,
+    /// A project group.
+    Project,
+    /// The group of tasks without a project.
+    NoProject,
+    /// The done tasks `.` adds.
+    Done,
+}
+
+/// A line of the task list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListLine {
+    Heading(String, HeadingKind),
+    /// The gap before a heading.
+    Blank,
+    /// `rows[row]`, or its subtask `sub`.
+    Task {
+        row: usize,
+        sub: Option<usize>,
+    },
+}
+
+/// How the TUI shows things, decided at startup.
+#[derive(Debug, Clone)]
+pub(crate) struct Options {
+    /// `ui.date_format`.
+    pub date_format: String,
+    /// For completion dates.
+    pub tz: TimeZone,
+    pub theme: Theme,
+}
+
+/// Everything the screen shows.
+#[derive(Debug)]
+pub(crate) struct App {
+    pub view: View,
+    pub rows: Vec<ViewRow>,
+    pub overview: Overview,
+    /// Index into [`App::side_items`].
+    pub side_cursor: usize,
+    /// Index into the task lines (headings and blanks don't count).
+    pub list_cursor: usize,
+    /// The first list line on screen.
+    pub list_offset: usize,
+    pub detail_scroll: u16,
+    pub focus: Pane,
+    pub folded: HashSet<TaskId>,
+    /// `.`: done tasks join the view.
+    pub show_done: bool,
+    /// `o`: group by project.
+    pub group: bool,
+    /// `t`: tags on rows.
+    pub show_tags: bool,
+    /// `[`: the sidebar shown or hidden whatever the width.
+    pub sidebar_override: Option<bool>,
+    /// `]`: the detail pane shown or hidden whatever the width.
+    pub detail_override: Option<bool>,
+    pub mode: Mode,
+    /// The status bar's message, cleared by the next key.
+    pub message: Option<String>,
+    pub picker_query: String,
+    pub picker_cursor: usize,
+    /// The terminal's width and height.
+    pub size: (u16, u16),
+    pub today: Date,
+    pub options: Options,
+    /// The database's data version at the last reload.
+    pub data_version: i64,
+}
+
+impl App {
+    /// The TUI at start: Today, focus on the list, loaded.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) fn new(
+        service: &mut TaskService,
+        options: Options,
+        size: (u16, u16),
+    ) -> Result<Self> {
+        let mut app = Self {
+            view: View::Today,
+            rows: Vec::new(),
+            overview: Overview::default(),
+            side_cursor: 0,
+            list_cursor: 0,
+            list_offset: 0,
+            detail_scroll: 0,
+            focus: Pane::List,
+            folded: HashSet::new(),
+            show_done: false,
+            group: false,
+            show_tags: false,
+            sidebar_override: None,
+            detail_override: None,
+            mode: Mode::Normal,
+            message: None,
+            picker_query: String::new(),
+            picker_cursor: 0,
+            size,
+            today: service.today(),
+            options,
+            data_version: 0,
+        };
+        app.reload(service)?;
+        Ok(app)
+    }
+
+    /// Reads the view's rows and the sidebar's counts again. The selection
+    /// stays on the same task, or moves to the nearest row if it is gone.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub(crate) fn reload(&mut self, service: &mut TaskService) -> Result<()> {
+        let selected = self.selected().map(|task| task.id);
+        let side_view = match self.side_items().into_iter().nth(self.side_cursor) {
+            Some(SideItem::View(view, _)) => Some(view),
+            _ => None,
+        };
+        self.data_version = service.data_version()?;
+        self.today = service.today();
+        let adds_done = self.show_done && self.view != View::Done;
+        let mut rows = service.view(&self.view, if adds_done { "is:all" } else { "" })?;
+        if adds_done {
+            if self.view == View::Today {
+                let (tz, today) = (&self.options.tz, self.today);
+                rows.retain(|row| {
+                    row.task
+                        .status
+                        .completed_at()
+                        .is_none_or(|at| at.to_zoned_datetime(tz.clone()).date() == today)
+                });
+            }
+            // Open rows keep the view's order; done ones follow, newest first.
+            let (open, mut done): (Vec<_>, Vec<_>) =
+                rows.into_iter().partition(|row| !is_added_done(row));
+            done.sort_by_key(|row| std::cmp::Reverse(row.task.status.completed_at()));
+            rows = open.into_iter().chain(done).collect();
+        }
+        self.rows = rows;
+        self.overview = service.overview()?;
+
+        let tasks = self.task_lines();
+        self.list_cursor = selected
+            .and_then(|id| {
+                tasks
+                    .iter()
+                    .position(|&(row, sub)| self.task_at(row, sub).id == id)
+            })
+            .unwrap_or_else(|| self.list_cursor.min(tasks.len().saturating_sub(1)));
+        let items = self.side_items();
+        self.side_cursor = side_view
+            .and_then(|view| {
+                items
+                    .iter()
+                    .position(|item| matches!(item, SideItem::View(v, _) if *v == view))
+            })
+            .unwrap_or_else(|| self.side_cursor.min(items.len().saturating_sub(1)));
+        if matches!(items.get(self.side_cursor), Some(SideItem::Heading(_))) {
+            self.side_cursor -= 1;
+        }
+        Ok(())
+    }
+
+    /// The sidebar: the five views, then the projects and the tags with
+    /// open tasks, each section under its heading when it has any.
+    pub(crate) fn side_items(&self) -> Vec<SideItem> {
+        let o = &self.overview;
+        let mut items = vec![
+            SideItem::View(View::Today, Some(o.today)),
+            SideItem::View(View::Upcoming, Some(o.upcoming)),
+            SideItem::View(View::Inbox, Some(o.inbox)),
+            SideItem::View(View::All, Some(o.all)),
+            SideItem::View(View::Done, None),
+        ];
+        if !o.projects.is_empty() {
+            items.push(SideItem::Heading("Projects"));
+            items.extend(
+                o.projects
+                    .iter()
+                    .map(|(p, n)| SideItem::View(View::Project(p.name.clone()), Some(*n))),
+            );
+        }
+        if !o.tags.is_empty() {
+            items.push(SideItem::Heading("Tags"));
+            items.extend(
+                o.tags
+                    .iter()
+                    .map(|(t, n)| SideItem::View(View::Tag(t.clone()), Some(*n))),
+            );
+        }
+        items
+    }
+
+    /// Whether `o` grouping applies (not inside a project's own view).
+    pub(crate) fn grouped(&self) -> bool {
+        self.group && !matches!(self.view, View::Project(_))
+    }
+
+    /// The task list's lines: headings (project groups, Upcoming days, the
+    /// done tasks), the gaps before them, and the tasks with their subtasks
+    /// unless folded.
+    pub(crate) fn lines(&self) -> Vec<ListLine> {
+        let grouped = self.grouped();
+        let mut order: Vec<usize> = (0..self.rows.len()).collect();
+        if grouped {
+            order.sort_by_key(|&i| group_key(&self.rows[i]));
+        }
+        let mut lines = Vec::new();
+        let mut last: Option<String> = None;
+        for &i in &order {
+            let row = &self.rows[i];
+            let heading = if grouped {
+                let key = group_key(row);
+                let size = order
+                    .iter()
+                    .filter(|&&j| group_key(&self.rows[j]) == key)
+                    .count();
+                Some(match &row.task.project {
+                    Some(p) => (format!("{} ({size})", p.name), HeadingKind::Project),
+                    None => (format!("no project ({size})"), HeadingKind::NoProject),
+                })
+            } else if is_added_done(row) && self.view != View::Done {
+                Some(("done".to_string(), HeadingKind::Done))
+            } else if self.view == View::Upcoming {
+                upcoming_date(row).map(|date| {
+                    let text = date_heading(date, self.today, &self.options.date_format);
+                    (text, HeadingKind::Date)
+                })
+            } else {
+                None
+            };
+            if let Some((text, kind)) = heading
+                && last.as_ref() != Some(&text)
+            {
+                if !lines.is_empty() {
+                    lines.push(ListLine::Blank);
+                }
+                last = Some(text.clone());
+                lines.push(ListLine::Heading(text, kind));
+            }
+            lines.push(ListLine::Task { row: i, sub: None });
+            if !self.folded.contains(&row.task.id) {
+                lines.extend((0..row.subtasks.len()).map(|j| ListLine::Task {
+                    row: i,
+                    sub: Some(j),
+                }));
+            }
+        }
+        lines
+    }
+
+    /// The task lines in order, as `(row, subtask)`.
+    pub(crate) fn task_lines(&self) -> Vec<(usize, Option<usize>)> {
+        self.lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                ListLine::Task { row, sub } => Some((row, sub)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn task_line_count(&self) -> usize {
+        self.task_lines().len()
+    }
+
+    /// The task a line shows.
+    pub(crate) fn task_at(&self, row: usize, sub: Option<usize>) -> &Task {
+        let row = &self.rows[row];
+        sub.map_or(&row.task, |j| &row.subtasks[j])
+    }
+
+    /// The task under the cursor.
+    pub(crate) fn selected(&self) -> Option<&Task> {
+        let (row, sub) = *self.task_lines().get(self.list_cursor)?;
+        Some(self.task_at(row, sub))
+    }
+
+    /// For the list's title: the open tasks matching the view (as the CLI
+    /// summary counts them; in Done, the done ones), and the done rows `.`
+    /// added.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        if self.view == View::Done || !self.show_done {
+            return (matched_count(&self.rows), 0);
+        }
+        let open = self
+            .rows
+            .iter()
+            .map(|row| {
+                let own = usize::from(!row.context && !row.task.status.is_done());
+                let subs = row
+                    .subtasks
+                    .iter()
+                    .zip(&row.subtask_matched)
+                    .filter(|(sub, matched)| **matched && !sub.status.is_done())
+                    .count();
+                own + subs
+            })
+            .sum();
+        let done = self.rows.iter().filter(|row| is_added_done(row)).count();
+        (open, done)
+    }
+}
+
+/// A done task listed as a row of its own (not a context row).
+fn is_added_done(row: &ViewRow) -> bool {
+    !row.context && row.task.status.is_done()
+}
+
+/// Project groups sort by name ignoring case; tasks without one go last.
+fn group_key(row: &ViewRow) -> (bool, String) {
+    match &row.task.project {
+        Some(p) => (false, p.name.as_str().to_lowercase()),
+        None => (true, String::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ShortId, Status};
+    use crate::service::test_support::*;
+    use crate::tui::theme::Theme;
+
+    fn options() -> Options {
+        Options {
+            date_format: "%b %d".to_string(),
+            tz: TimeZone::UTC,
+            theme: Theme::ferrodo_dark(),
+        }
+    }
+
+    fn ids(list: &[u64]) -> Vec<ShortId> {
+        list.iter().map(|&n| ShortId::new(n).unwrap()).collect()
+    }
+
+    /// Today is Fri 2026-10-09 (UTC).
+    /// 1 overdue @work +backend p:h; 2 today @work with 3 (done) and 4 (Oct
+    /// 15) under it; 5 inbox; 6 done today; 7 @home Oct 12; 8 @travel +trip
+    /// Oct 11; 9 done yesterday, due Oct 01.
+    fn fixture(s: &mut TaskService) {
+        add(s, "Fix login bug @work +backend p:h due:2026-10-04");
+        add(s, "Write tests @work due:today");
+        add_under(s, "unit", 2).unwrap();
+        add_under(s, "integration due:2026-10-15", 2).unwrap();
+        add(s, "Buy milk");
+        add(s, "Call the bank");
+        add(s, "Pay rent @home due:2026-10-12");
+        add(s, "Trip @travel +trip due:2026-10-11");
+        add(s, "Old chore due:2026-10-01");
+        s.complete(&ids(&[3, 6, 9]), false).unwrap();
+        let mut old = by_short_id(s, 9).unwrap();
+        old.status = Status::Done {
+            completed_at: ts("2026-10-08T10:00:00Z"),
+        };
+        save(s, &old);
+    }
+
+    fn app(s: &mut TaskService) -> App {
+        App::new(s, options(), (120, 30)).unwrap()
+    }
+
+    /// The short IDs of the task lines, in order.
+    fn task_ids(app: &App) -> Vec<u64> {
+        app.lines()
+            .iter()
+            .filter_map(|line| match line {
+                ListLine::Task { row, sub } => {
+                    let row = &app.rows[*row];
+                    let task = sub.map_or(&row.task, |j| &row.subtasks[j]);
+                    Some(task.short_id.get())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn headings(app: &App) -> Vec<String> {
+        app.lines()
+            .into_iter()
+            .filter_map(|line| match line {
+                ListLine::Heading(text, _) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn open(app: &mut App, s: &mut TaskService, view: View) {
+        app.view = view;
+        app.list_cursor = 0;
+        app.reload(s).unwrap();
+    }
+
+    fn select(app: &mut App, id: u64) {
+        app.list_cursor = task_ids(app).iter().position(|&n| n == id).unwrap();
+    }
+
+    #[test]
+    fn new_opens_today_with_focus_on_the_list() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let app = app(&mut s);
+        assert_eq!(app.view, View::Today);
+        assert_eq!(app.focus, Pane::List);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.list_cursor, 0);
+        assert_eq!(task_ids(&app), [1, 2, 3, 4]);
+        assert_eq!(app.selected().unwrap().short_id.get(), 1);
+    }
+
+    #[test]
+    fn side_items_list_views_projects_and_tags() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let app = app(&mut s);
+        let o = s.overview().unwrap();
+        let project = |n: &str| View::Project(crate::model::ProjectName::new(n).unwrap());
+        let tag = |n: &str| View::Tag(crate::model::TagName::new(n).unwrap());
+        let expected = vec![
+            SideItem::View(View::Today, Some(o.today)),
+            SideItem::View(View::Upcoming, Some(o.upcoming)),
+            SideItem::View(View::Inbox, Some(o.inbox)),
+            SideItem::View(View::All, Some(o.all)),
+            SideItem::View(View::Done, None),
+            SideItem::Heading("Projects"),
+            SideItem::View(project("home"), Some(1)),
+            SideItem::View(project("travel"), Some(1)),
+            SideItem::View(project("work"), Some(2)),
+            SideItem::Heading("Tags"),
+            SideItem::View(tag("backend"), Some(1)),
+            SideItem::View(tag("trip"), Some(1)),
+        ];
+        assert_eq!(app.side_items(), expected);
+    }
+
+    #[test]
+    fn side_items_skip_empty_sections() {
+        let (_tmp, mut s) = service();
+        let app = app(&mut s);
+        assert_eq!(app.side_items().len(), 5);
+        assert_eq!(app.task_line_count(), 0);
+        assert!(app.selected().is_none());
+    }
+
+    #[test]
+    fn show_done_adds_done_rows_after_open_ones_under_a_heading() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        app.show_done = true;
+        open(&mut app, &mut s, View::Inbox);
+        assert_eq!(task_ids(&app), [5, 6, 9]);
+        assert_eq!(headings(&app), ["done"]);
+        let lines = app.lines();
+        assert!(matches!(lines[1], ListLine::Blank));
+        assert_eq!(app.counts(), (1, 2));
+    }
+
+    #[test]
+    fn show_done_in_today_adds_only_tasks_completed_today() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        app.show_done = true;
+        app.reload(&mut s).unwrap();
+        // 9 is done and was due before today, but was completed yesterday.
+        // 6 has no due date, so Today's own rule leaves it out.
+        assert_eq!(task_ids(&app), [1, 2, 3, 4]);
+        let mut due_done = by_short_id(&mut s, 9).unwrap();
+        due_done.status = Status::Done {
+            completed_at: ts("2026-10-09T08:00:00Z"),
+        };
+        save(&mut s, &due_done);
+        app.reload(&mut s).unwrap();
+        assert_eq!(task_ids(&app), [1, 2, 3, 4, 9]);
+        assert_eq!(app.counts(), (2, 1));
+    }
+
+    #[test]
+    fn grouped_rows_have_project_headings_no_project_last() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        app.group = true;
+        open(&mut app, &mut s, View::All);
+        assert_eq!(
+            headings(&app),
+            ["home (1)", "travel (1)", "work (2)", "no project (1)"]
+        );
+        assert_eq!(task_ids(&app), [7, 8, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn grouping_is_off_inside_a_project() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        app.group = true;
+        open(
+            &mut app,
+            &mut s,
+            View::Project(crate::model::ProjectName::new("work").unwrap()),
+        );
+        assert!(!app.grouped());
+        assert_eq!(headings(&app), Vec::<String>::new());
+    }
+
+    #[test]
+    fn upcoming_has_date_headings() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        open(&mut app, &mut s, View::Upcoming);
+        assert_eq!(headings(&app), ["Sun Oct 11", "Mon Oct 12", "Thu Oct 15"]);
+        assert_eq!(task_ids(&app), [8, 7, 2, 4]);
+    }
+
+    #[test]
+    fn folded_parent_hides_its_subtasks() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        let parent = by_short_id(&mut s, 2).unwrap();
+        app.folded.insert(parent.id);
+        assert_eq!(task_ids(&app), [1, 2]);
+    }
+
+    #[test]
+    fn reload_keeps_the_selected_task() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        open(&mut app, &mut s, View::All);
+        select(&mut app, 5);
+        add(&mut s, "Urgent thing p:h due:today");
+        app.reload(&mut s).unwrap();
+        assert_eq!(app.selected().unwrap().short_id.get(), 5);
+    }
+
+    #[test]
+    fn selection_moves_to_nearest_row_when_the_task_vanishes() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        open(&mut app, &mut s, View::All);
+        assert_eq!(task_ids(&app), [1, 2, 3, 4, 8, 7, 5]);
+        select(&mut app, 5);
+        s.complete(&ids(&[5]), false).unwrap();
+        app.reload(&mut s).unwrap();
+        assert_eq!(app.list_cursor, app.task_line_count() - 1);
+        assert_eq!(app.selected().unwrap().short_id.get(), 7);
+    }
+
+    #[test]
+    fn counts_match_the_cli_summary() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let app = app(&mut s);
+        assert_eq!(app.counts(), (crate::service::matched_count(&app.rows), 0));
+        assert_eq!(app.counts().0, 2);
+    }
+}
