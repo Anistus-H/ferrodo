@@ -233,7 +233,22 @@ impl Keymap {
         }
         match mode {
             Mode::Help => {
-                matches!(key.0, KeyCode::Esc | KeyCode::Char('q' | '?')).then_some(Action::Cancel)
+                if matches!(key.0, KeyCode::Esc | KeyCode::Char('q' | '?')) {
+                    self.pending = None;
+                    return Some(Action::Cancel);
+                }
+                // The movement keys (and `g g`) scroll the help.
+                self.normal(key, now).filter(|action| {
+                    matches!(
+                        action,
+                        Action::MoveDown
+                            | Action::MoveUp
+                            | Action::Top
+                            | Action::Bottom
+                            | Action::HalfPageDown
+                            | Action::HalfPageUp
+                    )
+                })
             }
             Mode::Picker(_) => picker_action(key),
             Mode::Normal => self.normal(key, now),
@@ -454,13 +469,35 @@ mod tests {
     }
 
     #[test]
+    fn help_scrolls_with_the_movement_keys() {
+        let mut map = Keymap::default();
+        let now = Instant::now();
+        let cases = [
+            (ch('j'), Action::MoveDown),
+            (key(KeyCode::Down), Action::MoveDown),
+            (ch('k'), Action::MoveUp),
+            (key(KeyCode::Up), Action::MoveUp),
+            (ch('G'), Action::Bottom),
+            (key(KeyCode::Home), Action::Top),
+            (ctrl('d'), Action::HalfPageDown),
+            (ctrl('u'), Action::HalfPageUp),
+        ];
+        for (k, action) in cases {
+            assert_eq!(map.resolve(Mode::Help, k, now), Some(action), "{k:?}");
+        }
+        assert_eq!(map.resolve(Mode::Help, ch('g'), now), None);
+        assert_eq!(map.resolve(Mode::Help, ch('g'), now), Some(Action::Top));
+    }
+
+    #[test]
     fn help_closes_with_esc_q_or_question_mark() {
         let mut map = Keymap::default();
         let now = Instant::now();
         for k in [key(KeyCode::Esc), ch('q'), ch('?')] {
             assert_eq!(map.resolve(Mode::Help, k, now), Some(Action::Cancel));
         }
-        assert_eq!(map.resolve(Mode::Help, ch('j'), now), None);
+        assert_eq!(map.resolve(Mode::Help, ch('x'), now), None);
+        assert_eq!(map.resolve(Mode::Help, ch('1'), now), None);
     }
 
     #[test]

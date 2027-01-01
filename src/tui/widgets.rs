@@ -63,7 +63,7 @@ pub(crate) fn render(app: &App, keymap: &Keymap, frame: &mut Frame) {
     }
     status_bar::render(app, keymap, frame, app.areas.status);
     match app.mode {
-        Mode::Help => help::render(theme, keymap, frame, screen),
+        Mode::Help => help::render(app, keymap, frame, screen),
         Mode::Picker(kind) => picker::render(app, kind, frame, screen),
         Mode::Normal => {}
     }
@@ -324,6 +324,43 @@ mod tests {
         let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
         assert!(screen.contains("move down"), "{screen}");
         assert!(screen.contains("quit"), "{screen}");
+    }
+
+    #[test]
+    fn short_help_scrolls_to_quit() {
+        let (_tmp, mut s, mut app) = with_fixture(80, 14);
+        act(&mut app, &mut s, &[Action::Help]);
+        let screen = |app: &App| {
+            let terminal = draw(app);
+            (0..14).map(|y| row(&terminal, y)).collect::<String>()
+        };
+        let top = screen(&app);
+        assert!(top.contains("move down") && !top.contains("quit"), "{top}");
+        assert!(top.contains("↓ more") && !top.contains("↑ more"), "{top}");
+        act(&mut app, &mut s, &[Action::Bottom]);
+        let bottom = screen(&app);
+        assert!(
+            bottom.contains("quit") && !bottom.contains("move down"),
+            "{bottom}"
+        );
+        assert!(
+            bottom.contains("↑ more") && !bottom.contains("↓ more"),
+            "{bottom}"
+        );
+    }
+
+    #[test]
+    fn short_picker_keeps_the_selection_on_screen() {
+        let (_tmp, mut s) = service();
+        for n in 1..=12 {
+            add(&mut s, &format!("task {n} @proj{n:02}"));
+        }
+        let mut app = app_sized(&mut s, options(), 100, 11);
+        act(&mut app, &mut s, &[Action::PickProject]);
+        act(&mut app, &mut s, &[Action::PickerDown; 9]);
+        let terminal = draw(&app);
+        let screen: String = (0..11).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("proj10"), "{screen}");
     }
 
     #[test]

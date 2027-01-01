@@ -54,12 +54,14 @@ pub(super) fn render(app: &App, kind: PickKind, frame: &mut Frame, screen: Rect)
         );
         return;
     }
-    let offset = (app.picker_cursor + 1).saturating_sub(shown);
+    // On a short terminal the box is cut, so scroll by the rows really shown.
+    let visible = shown.min(usize::from(list.height)).max(1);
+    let offset = (app.picker_cursor + 1).saturating_sub(visible);
     let lines: Vec<Line> = items
         .iter()
         .enumerate()
         .skip(offset)
-        .take(shown)
+        .take(visible)
         .map(|(i, (view, count))| {
             let label = match view {
                 View::Project(p) => p.as_str().to_string(),

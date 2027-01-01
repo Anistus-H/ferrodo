@@ -29,6 +29,9 @@ pub(crate) fn update(
     if !matches!(action, Action::Tick | Action::Resize(..)) {
         app.message = None;
     }
+    if app.mode == Mode::Help && scroll_help(app, action) {
+        return Ok(Vec::new());
+    }
     let mut effects = Vec::new();
     match action {
         Action::MoveDown => move_by(app, 1),
@@ -66,7 +69,10 @@ pub(crate) fn update(
             app.detail_override = Some(!app.show_detail());
             app.layout();
         }
-        Action::Help => app.mode = Mode::Help,
+        Action::Help => {
+            app.mode = Mode::Help;
+            app.help_scroll = 0;
+        }
         Action::Quit => effects.push(Effect::Quit),
         Action::Tick => {
             // Another process wrote, or midnight passed (Today, "today" and
@@ -161,6 +167,26 @@ fn toggle(app: &mut App, action: Action, service: &mut TaskService) -> Result<()
         _ => {}
     }
     Ok(())
+}
+
+/// In the help, the movement actions scroll it, within its rows. Returns
+/// whether `action` was one of them.
+fn scroll_help(app: &mut App, action: Action) -> bool {
+    let visible = app.help_visible();
+    let most = app.help_len.saturating_sub(visible);
+    let half = (visible / 2).max(1);
+    let at = app.help_scroll;
+    app.help_scroll = match action {
+        Action::MoveDown => at + 1,
+        Action::MoveUp => at.saturating_sub(1),
+        Action::HalfPageDown => at + half,
+        Action::HalfPageUp => at.saturating_sub(half),
+        Action::Top => 0,
+        Action::Bottom => most,
+        _ => return false,
+    }
+    .min(most);
+    true
 }
 
 /// Half the list's height, at least one line.
@@ -679,6 +705,29 @@ mod tests {
         assert_eq!(app.mode, Mode::Picker(PickKind::Project));
         run(&mut app, &mut s, &[Action::PickerBackspace]);
         assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[test]
+    fn help_scrolls_and_stops_at_the_end() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        // 14 rows: the help box shows 12 of its rows.
+        let mut app = App::new(&mut s, options(), (80, 14)).unwrap();
+        let most = app.help_len - 12;
+        run(&mut app, &mut s, &[Action::Help]);
+        run(&mut app, &mut s, &[Action::MoveDown; 40]);
+        assert_eq!(app.help_scroll, most);
+        assert_eq!(app.list_cursor, 0, "the list stays put under the help");
+        run(
+            &mut app,
+            &mut s,
+            &[Action::Top, Action::MoveDown, Action::HalfPageDown],
+        );
+        assert_eq!(app.help_scroll, 1 + 6);
+        run(&mut app, &mut s, &[Action::Bottom]);
+        assert_eq!(app.help_scroll, most);
+        run(&mut app, &mut s, &[Action::Cancel, Action::Help]);
+        assert_eq!(app.help_scroll, 0);
     }
 
     #[test]

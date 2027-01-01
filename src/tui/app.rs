@@ -12,6 +12,7 @@ use crate::cli::output::{date_heading, upcoming_date};
 use crate::error::Result;
 use crate::model::{Task, TaskId};
 use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
+use crate::tui::keymap::Keymap;
 use crate::tui::theme::Theme;
 
 /// A pane that can have the focus.
@@ -131,6 +132,10 @@ pub(crate) struct App {
     pub message: Option<String>,
     pub picker_query: String,
     pub picker_cursor: usize,
+    /// The first help row on screen.
+    pub help_scroll: usize,
+    /// How many rows the help has.
+    pub help_len: usize,
     /// The terminal's width and height.
     pub size: (u16, u16),
     pub areas: Areas,
@@ -175,6 +180,8 @@ impl App {
             message: None,
             picker_query: String::new(),
             picker_cursor: 0,
+            help_scroll: 0,
+            help_len: Keymap::default().help_rows().len(),
             size,
             areas: Areas::default(),
             today: service.today(),
@@ -257,6 +264,11 @@ impl App {
         if !panes.contains(&self.focus) {
             self.focus = Pane::List;
         }
+    }
+
+    /// How many help rows fit on screen (the box may take the full height).
+    pub(crate) fn help_visible(&self) -> usize {
+        usize::from(self.size.1.saturating_sub(2)).min(self.help_len)
     }
 
     /// How many list lines fit inside the list pane's border.
