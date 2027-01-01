@@ -109,18 +109,49 @@ pub const DEFAULT_TEXT: &str = r##"# ferrodo configuration. Each setting is show
 #   project = "bright-cyan"
 
 [keys]
-# The TUI's keys: action = ["key", ...]. List only the actions you change; the
-# rest keep their defaults ("?" in the TUI shows them). A key is a character
-# ("j", "G", ","), a named key (enter, esc, tab, backtab, space, backspace, up,
-# down, left, right, home, end, pageup, pagedown), either after "ctrl-" or
-# "alt-", or several keys in a row ("g g"). [] unbinds an action. ctrl-c always
-# quits. The actions: move_down, move_up, top, bottom, half_page_down,
-# half_page_up, focus_left, focus_right, focus_next, focus_prev, select,
-# toggle_done, add, add_subtask, edit, edit_notes, delete, cycle_priority,
-# indent, outdent, undo, search, clear_search, view_1 ... view_5, pick_project,
-# pick_tag, show_done, group_by_project, show_tags, toggle_sidebar,
-# toggle_detail, edit_config, help, quit.
+# The TUI's keys, each at its default: remove the "# " in front of an action
+# and change its keys. A key is a character ("j", "G", ","), a named key (enter,
+# esc, tab, backtab, space, backspace, up, down, left, right, home, end, pageup,
+# pagedown), either after "ctrl-" or "alt-", or several keys in a row ("g g").
+# [] unbinds an action. ctrl-c always quits.
 # move_down = ["j", "down"]
+# move_up = ["k", "up"]
+# top = ["g g", "home"]
+# bottom = ["G", "end"]
+# half_page_down = ["ctrl-d"]
+# half_page_up = ["ctrl-u"]
+# focus_left = ["h", "left"]
+# focus_right = ["l", "right"]
+# focus_next = ["tab"]
+# focus_prev = ["backtab"]
+# select = ["enter"]
+# toggle_done = ["x"]
+# add = ["a"]
+# add_subtask = ["A"]
+# edit = ["e"]
+# edit_notes = ["n"]
+# delete = ["d d"]
+# cycle_priority = ["p"]
+# indent = [">"]
+# outdent = ["<"]
+# undo = ["u"]
+# search = ["/"]
+# clear_search = ["esc"]
+# view_1 = ["1"]
+# view_2 = ["2"]
+# view_3 = ["3"]
+# view_4 = ["4"]
+# view_5 = ["5"]
+# pick_project = ["@"]
+# pick_tag = ["+"]
+# show_done = ["."]
+# group_by_project = ["o"]
+# show_tags = ["t"]
+# toggle_sidebar = ["["]
+# toggle_detail = ["]"]
+# edit_config = [", ,"]
+# help = ["?"]
+# quit = ["q"]
 "##;
 
 /// The allowed `undo_depth` values.
@@ -1006,8 +1037,31 @@ mod tests {
             .lines()
             .filter(|line| !line.starts_with('#') && line.contains(" = "))
             .count();
-        assert_eq!(settings, 11, "{uncommented}");
+        assert_eq!(settings, 48, "{uncommented}");
         assert_eq!(parsed(&uncommented), Config::default());
+    }
+
+    #[test]
+    fn template_lists_every_key_at_its_default() {
+        let keys = DEFAULT_TEXT
+            .split_once("\n[keys]\n")
+            .map(|(_, keys)| keys)
+            .unwrap();
+        let listed: Vec<&str> = keys
+            .lines()
+            .filter_map(|line| line.strip_prefix("# "))
+            .filter(|line| line.contains(" = ["))
+            .collect();
+        let names: Vec<&str> = listed
+            .iter()
+            .filter_map(|line| line.split_once(" = ").map(|(name, _)| name))
+            .collect();
+        let actions: Vec<&str> = ACTIONS.iter().map(|(action, _)| *action).collect();
+        assert_eq!(names, actions);
+        for (line, (action, defaults)) in listed.iter().zip(ACTIONS) {
+            let quoted: Vec<String> = defaults.iter().map(|key| format!("{key:?}")).collect();
+            assert_eq!(*line, format!("{action} = [{}]", quoted.join(", ")));
+        }
     }
 
     #[test]

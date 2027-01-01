@@ -675,10 +675,13 @@ mod tests {
     #[test]
     fn comma_edits_the_config() {
         let mut map = Keymap::default();
+        // Twice, so a stray `,` doesn't open the editor.
+        assert_eq!(normal(&mut map, ch(',')), None);
+        assert_eq!(map.pending(), Some(",".to_string()));
         assert_eq!(normal(&mut map, ch(',')), Some(Action::EditConfig));
         let rows = map.help_rows();
         assert!(
-            rows.contains(&(",".to_string(), "edit the settings")),
+            rows.contains(&(", ,".to_string(), "edit the settings")),
             "{rows:?}"
         );
     }

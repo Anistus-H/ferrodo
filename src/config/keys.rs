@@ -155,7 +155,8 @@ pub const ACTIONS: [(&str, &[&str]); 38] = [
     ("show_tags", &["t"]),
     ("toggle_sidebar", &["["]),
     ("toggle_detail", &["]"]),
-    ("edit_config", &[","]),
+    // Twice, so a stray `,` doesn't open the editor.
+    ("edit_config", &[", ,"]),
     ("help", &["?"]),
     ("quit", &["q"]),
 ];
@@ -293,7 +294,7 @@ mod tests {
     fn default_keys_have_no_conflicts() {
         assert_eq!(conflicts(&Keys::default()), []);
         let keys = Keys::default();
-        assert_eq!(keys.get("edit_config"), [parse_sequence(",").unwrap()]);
+        assert_eq!(keys.get("edit_config"), [parse_sequence(", ,").unwrap()]);
         assert_eq!(keys.get("clear_search"), [parse_sequence("esc").unwrap()]);
         assert_eq!(
             keys.get("top"),

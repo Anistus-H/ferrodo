@@ -557,7 +557,7 @@ mod tests {
         assert_eq!(app.input.text(), "due:today Buy milk q");
     }
 
-    // ---- `,`: the config in the editor (TUI PR 3) --------------------------
+    // ---- `, ,`: the config in the editor (TUI PR 3) --------------------------
 
     /// What a run of `,` left behind.
     struct Edited {
@@ -620,7 +620,7 @@ mod tests {
             &mut app,
             &mut s,
             &mut keymap,
-            ",",
+            ",,",
             &path,
             writes("[ui]\ntheme = \"ferrodo-light\"\n"),
         );
@@ -640,7 +640,7 @@ mod tests {
             &mut app,
             &mut s,
             &mut Keymap::default(),
-            ",",
+            ",,",
             &path,
             Box::new(|path| {
                 *seen.borrow_mut() = std::fs::read_to_string(path).unwrap();
@@ -661,7 +661,7 @@ mod tests {
         let file = path.path.clone().unwrap();
         let mut keymap = Keymap::default();
         let broken = "[ui]\ntheme = \"drak\"\n";
-        press_with_config(&mut app, &mut s, &mut keymap, ",", &path, writes(broken));
+        press_with_config(&mut app, &mut s, &mut keymap, ",,", &path, writes(broken));
         assert_eq!(app.options.theme.name, "ferrodo dark");
         let (text, error) = message(&app).unwrap();
         assert!(error, "{text}");
@@ -669,14 +669,14 @@ mod tests {
             text.starts_with("config.toml:2:9: theme \"drak\" is not one of auto,"),
             "{text}"
         );
-        assert!(text.ends_with(" · , to fix it"), "{text}");
+        assert!(text.ends_with(" · , , to fix it"), "{text}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
         // `,` again opens the same file, and fixing it applies.
         let edited = press_with_config(
             &mut app,
             &mut s,
             &mut keymap,
-            ",",
+            ",,",
             &path,
             writes("[ui]\ntheme = \"terminal\"\n"),
         );
@@ -694,12 +694,12 @@ mod tests {
             &mut app,
             &mut s,
             &mut Keymap::default(),
-            ",",
+            ",,",
             &path,
             writes(text),
         );
         let (text, _) = message(&app).unwrap();
-        assert!(text.contains(" (+2 more) · , to fix it"), "{text}");
+        assert!(text.contains(" (+2 more) · , , to fix it"), "{text}");
     }
 
     #[test]
@@ -724,7 +724,7 @@ mod tests {
             &mut app,
             &mut s,
             &mut keymap,
-            ",",
+            ",,",
             &path,
             writes("[general]\neditor = \"myed\"\n"),
         );
@@ -746,7 +746,7 @@ mod tests {
             &mut app,
             &mut s,
             &mut Keymap::default(),
-            "[,",
+            "[,,",
             &path,
             writes("[ui]\nsidebar = false\n"),
         );
@@ -764,7 +764,7 @@ mod tests {
             &mut app,
             &mut s,
             &mut keymap,
-            ",",
+            ",,",
             &path,
             writes("[keys]\nquit = \"Q\"\nedit_config = \"S\"\n"),
         );
@@ -787,7 +787,7 @@ mod tests {
             &mut app,
             &mut s,
             &mut Keymap::default(),
-            ",",
+            ",,",
             &no_config(),
             Box::new(|_| panic!("no file to open")),
         );

@@ -1,6 +1,6 @@
 ---
 source: src/tui/widgets.rs
-assertion_line: 688
+assertion_line: 707
 expression: draw(&app).backend()
 ---
 "╭ Views ─────╭ Keys ────────────────────────────────────── ↑ more ╮────────────╮"
@@ -25,5 +25,5 @@ expression: draw(&app).backend()
 "│            │  t               show / hide tags                  │            │"
 "│            │  [               hide / show the sidebar           │            │"
 "│            │  ]               hide / show the detail            │            │"
-"╰────────────│  ,               edit the settings                 │────────────╯"
+"╰────────────│  , ,             edit the settings                 │────────────╯"
 " HELP  1/4   ╰ ↓ more ────────────────────────────── esc to close ╯      ? help "
