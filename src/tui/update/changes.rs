@@ -6,6 +6,7 @@
 use ratatui::crossterm::event::KeyEvent;
 
 use crate::cli::output::{added, completed, deleted, edited, reopened, undid};
+use crate::config::ConfirmDelete;
 use crate::error::Result;
 use crate::model::{Priority, ShortId, TaskId};
 use crate::parse::{Change, edit_line};
@@ -93,10 +94,17 @@ fn on_selection(app: &mut App, action: Action, service: &mut TaskService) -> Res
         }
         Action::Edit => open_box(app, InputKind::Edit(id), &edit_line(&task)),
         Action::Delete => {
-            if subtasks.1 > 0 {
+            let parent = subtasks.1 > 0;
+            let ask = match app.options.confirm_delete {
+                ConfirmDelete::Always => true,
+                ConfirmDelete::WithSubtasks => parent,
+                ConfirmDelete::Never => false,
+            };
+            if ask {
                 app.mode = Mode::Confirm(ConfirmKind::Delete(id));
             } else {
-                let report = service.delete(&[id], false)?;
+                // With confirmations off, a parent goes with its subtasks.
+                let report = service.delete(&[id], parent)?;
                 changed(app, service, task.id, &deleted(&report))?;
             }
         }
@@ -539,6 +547,33 @@ mod tests {
         run(&mut app, &mut s, &[Action::Delete]);
         assert_eq!(app.mode, Mode::Confirm(ConfirmKind::Delete(sid(2))));
         run(&mut app, &mut s, &[Action::ConfirmYes]);
+        assert!(by_short_id(&mut s, 2).is_none());
+        assert_eq!(
+            message(&app),
+            Some("deleted 2 (with subtasks 3 4) · u to undo")
+        );
+    }
+
+    #[test]
+    fn confirm_delete_always_asks_even_without_subtasks() {
+        let (_tmp, mut s, mut app) = ready();
+        app.options.confirm_delete = ConfirmDelete::Always;
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::Delete]);
+        assert_eq!(app.mode, Mode::Confirm(ConfirmKind::Delete(sid(1))));
+        assert!(by_short_id(&mut s, 1).is_some());
+        run(&mut app, &mut s, &[Action::ConfirmYes]);
+        assert!(by_short_id(&mut s, 1).is_none());
+        assert_eq!(message(&app), Some("deleted 1 · u to undo"));
+    }
+
+    #[test]
+    fn confirm_delete_never_deletes_a_parent_at_once() {
+        let (_tmp, mut s, mut app) = ready();
+        app.options.confirm_delete = ConfirmDelete::Never;
+        select(&mut app, 2);
+        run(&mut app, &mut s, &[Action::Delete]);
+        assert_eq!(app.mode, Mode::Normal);
         assert!(by_short_id(&mut s, 2).is_none());
         assert_eq!(
             message(&app),

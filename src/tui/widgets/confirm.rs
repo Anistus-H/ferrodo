@@ -15,13 +15,21 @@ pub(super) fn render(app: &App, kind: ConfirmKind, frame: &mut Frame, screen: Re
         ConfirmKind::Delete(id) | ConfirmKind::CompleteParent(id) => id,
     };
     let row = app.rows.iter().find(|row| row.task.short_id == id);
-    let title = row.map_or_else(
+    // A subtask (with `confirm_delete = "always"`) is found under its parent.
+    let task = row.map(|row| &row.task).or_else(|| {
+        app.rows
+            .iter()
+            .flat_map(|row| &row.subtasks)
+            .find(|task| task.short_id == id)
+    });
+    let title = task.map_or_else(
         || format!("task {id}"),
-        |row| format!("\"{}\"", row.task.title),
+        |task| format!("\"{}\"", task.title),
     );
     let (done, total) = row.map_or((0, 0), |row| row.subtask_counts);
     let subtasks = |n: usize| if n == 1 { "subtask" } else { "subtasks" };
     let (heading, question) = match kind {
+        ConfirmKind::Delete(_) if total == 0 => ("Delete", format!("Delete {title}?")),
         ConfirmKind::Delete(_) => (
             "Delete",
             format!("Delete {title} and its {total} {}?", subtasks(total)),

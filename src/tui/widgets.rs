@@ -624,6 +624,25 @@ mod tests {
     }
 
     #[test]
+    fn delete_confirm_without_subtasks_asks_plainly() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        app.options.confirm_delete = crate::config::ConfirmDelete::Always;
+        select(&mut app, 1);
+        act(&mut app, &mut s, &[Action::Delete]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("Delete \"Fix login bug\"?"), "{screen}");
+        assert!(!screen.contains("subtask"), "{screen}");
+        // A subtask is asked about by its title too.
+        act(&mut app, &mut s, &[Action::Cancel]);
+        select(&mut app, 4);
+        act(&mut app, &mut s, &[Action::Delete]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("Delete \"integration\"?"), "{screen}");
+    }
+
+    #[test]
     fn complete_confirm_100x24() {
         let (_tmp, mut s, mut app) = with_fixture(100, 24);
         select(&mut app, 2);

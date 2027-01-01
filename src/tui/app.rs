@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::cli::output::{date_heading, upcoming_date};
-use crate::config::Config;
+use crate::config::{Config, ConfirmDelete, DetailPane};
 use crate::error::{Error, Result};
 use crate::model::{ShortId, Task, TaskId};
 use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
@@ -135,8 +135,6 @@ pub(crate) struct Areas {
 
 /// The sidebar's width.
 const SIDEBAR_WIDTH: u16 = 22;
-/// Below this width the detail pane hides (spec §13.1).
-const DETAIL_MIN_WIDTH: u16 = 110;
 /// Below this width the sidebar hides.
 const SIDEBAR_MIN_WIDTH: u16 = 60;
 /// The smallest screen the TUI draws on.
@@ -153,6 +151,14 @@ pub(crate) struct Options {
     /// What the terminal can show (to rebuild the theme).
     #[allow(dead_code, reason = "until the config reload uses it (next commits)")]
     pub look: Look,
+    /// `ui.sidebar`: shown at start (when wide enough).
+    pub sidebar: bool,
+    /// `ui.detail_pane`.
+    pub detail_pane: DetailPane,
+    /// `ui.auto_detail_min_width`.
+    pub auto_detail_min_width: u16,
+    /// `ui.confirm_delete`.
+    pub confirm_delete: ConfirmDelete,
 }
 
 impl Options {
@@ -163,6 +169,10 @@ impl Options {
             tz,
             theme: Theme::build(config, look),
             look,
+            sidebar: config.sidebar,
+            detail_pane: config.detail_pane,
+            auto_detail_min_width: config.auto_detail_min_width,
+            confirm_delete: config.confirm_delete,
         }
     }
 }
@@ -284,13 +294,17 @@ impl App {
     /// Whether the sidebar shows: `[` decides, else the width.
     pub(crate) fn show_sidebar(&self) -> bool {
         self.sidebar_override
-            .unwrap_or(self.size.0 >= SIDEBAR_MIN_WIDTH)
+            .unwrap_or(self.options.sidebar && self.size.0 >= SIDEBAR_MIN_WIDTH)
     }
 
     /// Whether the detail pane shows: `]` decides, else the width.
     pub(crate) fn show_detail(&self) -> bool {
         self.detail_override
-            .unwrap_or(self.size.0 >= DETAIL_MIN_WIDTH)
+            .unwrap_or(match self.options.detail_pane {
+                DetailPane::Always => true,
+                DetailPane::Never => false,
+                DetailPane::Auto => self.size.0 >= self.options.auto_detail_min_width,
+            })
     }
 
     /// The visible panes, left to right.
@@ -979,5 +993,70 @@ mod tests {
         let app = app(&mut s);
         assert_eq!(app.counts(), (crate::service::matched_count(&app.rows), 0));
         assert_eq!(app.counts().0, 2);
+    }
+
+    // ---- layout settings (TUI PR 3) --------------------------------------
+
+    fn sized(s: &mut TaskService, width: u16, change: impl FnOnce(&mut Options)) -> App {
+        let mut options = options();
+        change(&mut options);
+        App::new(s, options, (width, 30)).unwrap()
+    }
+
+    #[test]
+    fn sidebar_setting_hides_it() {
+        let (_tmp, mut s) = service();
+        let app = sized(&mut s, 120, |o| o.sidebar = false);
+        assert!(!app.show_sidebar());
+        assert_eq!(app.areas.sidebar, None);
+        assert!(sized(&mut s, 120, |_| {}).show_sidebar());
+        // Still hidden when narrow, whatever the setting.
+        assert!(!sized(&mut s, 50, |_| {}).show_sidebar());
+    }
+
+    #[test]
+    fn detail_pane_settings() {
+        let (_tmp, mut s) = service();
+        let always = sized(&mut s, 80, |o| o.detail_pane = DetailPane::Always);
+        assert!(always.show_detail());
+        assert!(always.areas.detail.is_some());
+        let never = sized(&mut s, 200, |o| o.detail_pane = DetailPane::Never);
+        assert!(!never.show_detail());
+        let min_90 = |o: &mut Options| o.auto_detail_min_width = 90;
+        assert!(sized(&mut s, 100, min_90).show_detail());
+        assert!(!sized(&mut s, 80, min_90).show_detail());
+        assert!(!sized(&mut s, 100, |_| {}).show_detail());
+    }
+
+    #[test]
+    fn bracket_keys_still_toggle() {
+        use crate::tui::action::Action;
+        use crate::tui::update::update;
+        let (_tmp, mut s) = service();
+        let mut app = sized(&mut s, 200, |o| {
+            o.detail_pane = DetailPane::Never;
+            o.sidebar = false;
+        });
+        update(&mut app, Action::ToggleDetail, &mut s).unwrap();
+        update(&mut app, Action::ToggleSidebar, &mut s).unwrap();
+        assert!(app.show_detail() && app.show_sidebar());
+    }
+
+    #[test]
+    fn options_follow_the_config() {
+        let config = Config::parse(
+            "[ui]\nsidebar = false\ndetail_pane = \"always\"\nauto_detail_min_width = 90\n\
+             confirm_delete = \"never\"",
+        )
+        .unwrap();
+        let look = Look {
+            colored: true,
+            truecolor: true,
+        };
+        let options = Options::new(&config, look, TimeZone::UTC);
+        assert!(!options.sidebar);
+        assert_eq!(options.detail_pane, DetailPane::Always);
+        assert_eq!(options.auto_detail_min_width, 90);
+        assert_eq!(options.confirm_delete, ConfirmDelete::Never);
     }
 }
