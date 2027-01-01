@@ -29,7 +29,7 @@ pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
 pub use import::{ImportMode, ImportReport};
 pub use rename::{RenameOutcome, RenameReport};
-pub use views::{TaskDetail, View, ViewRow};
+pub use views::{Overview, TaskDetail, View, ViewRow, matched_count};
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +135,16 @@ impl TaskService {
     #[must_use]
     pub fn today(&self) -> jiff::civil::Date {
         self.clock.today()
+    }
+
+    /// Changes when another process commits to the database (see
+    /// [`Store::data_version`]).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub fn data_version(&mut self) -> Result<i64> {
+        self.store.data_version()
     }
 
     /// Undoes the last operation, made here or by another `fdo`. Returns its

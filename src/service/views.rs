@@ -53,6 +53,44 @@ pub struct ViewRow {
     pub subtask_counts: (usize, usize),
 }
 
+/// The counts a view list needs, from one load of the tasks: how many
+/// tasks each smart view holds (see [`matched_count`]) and the projects and
+/// tags with open tasks (as [`TaskService::projects`] and
+/// [`TaskService::tags`] count them).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Overview {
+    /// Tasks in Today.
+    pub today: usize,
+    /// Tasks in Upcoming.
+    pub upcoming: usize,
+    /// Tasks in the Inbox.
+    pub inbox: usize,
+    /// Tasks in All.
+    pub all: usize,
+    /// Projects with open tasks and their counts, sorted by name.
+    pub projects: Vec<(ProjectRef, usize)>,
+    /// Tags with open tasks and their counts, sorted by name.
+    pub tags: Vec<(TagName, usize)>,
+}
+
+/// How many listed tasks match the view and filter: rows that aren't
+/// context rows, and subtasks that match by themselves (not those shown
+/// only with their parent).
+#[must_use]
+pub fn matched_count(rows: &[ViewRow]) -> usize {
+    rows.iter()
+        .map(|row| usize::from(!row.context) + row.subtask_matched.iter().filter(|m| **m).count())
+        .sum()
+}
+
+/// [`matched_count`] over laid-out rows.
+fn matched_in(layout: &[Layout]) -> usize {
+    layout
+        .iter()
+        .map(|row| usize::from(!row.context) + row.subtasks.iter().filter(|(_, m)| *m).count())
+        .sum()
+}
+
 /// One task with its family, for `fdo show`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskDetail {
@@ -157,38 +195,7 @@ impl TaskService {
     /// Database errors.
     pub fn projects(&mut self) -> Result<Vec<(ProjectRef, usize)>> {
         let (tasks, _) = self.live_tasks()?;
-        let by_id = row_counts(&tasks, |task, found| {
-            found.extend(task.project.as_ref().map(|p| p.id));
-        });
-        let names: HashMap<ProjectId, &ProjectName> = tasks
-            .iter()
-            .filter_map(|t| t.project.as_ref())
-            .map(|p| (p.id, &p.name))
-            .collect();
-        // Names are unique ignoring case, as the Project view matches them;
-        // merge any rows that still differ only in case.
-        let mut merged: BTreeMap<String, (ProjectId, &ProjectName, usize)> = BTreeMap::new();
-        for (id, count) in by_id {
-            let name = names[&id];
-            let entry = merged
-                .entry(name.as_str().to_ascii_lowercase())
-                .or_insert((id, name, 0));
-            // Keep the ID of the spelling shown.
-            if name < entry.1 {
-                (entry.0, entry.1) = (id, name);
-            }
-            entry.2 += count;
-        }
-        Ok(merged
-            .into_values()
-            .map(|(id, name, count)| {
-                let project = ProjectRef {
-                    id,
-                    name: name.clone(),
-                };
-                (project, count)
-            })
-            .collect())
+        Ok(project_counts(&tasks))
     }
 
     /// Every tag with open tasks, with the number of rows its view shows,
@@ -199,11 +206,28 @@ impl TaskService {
     /// Database errors.
     pub fn tags(&mut self) -> Result<Vec<(TagName, usize)>> {
         let (tasks, _) = self.live_tasks()?;
-        let counts = row_counts(&tasks, |task, found| found.extend(task.tags.iter()));
-        Ok(counts
-            .into_iter()
-            .map(|(name, count)| (name.clone(), count))
-            .collect())
+        Ok(tag_counts(&tasks))
+    }
+
+    /// The smart views' counts and the projects and tags with open tasks,
+    /// from a single load of the tasks.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub fn overview(&mut self) -> Result<Overview> {
+        let (tasks, today) = self.live_tasks()?;
+        let none = Filter::default();
+        let show = self.settings.show_done_subtasks;
+        let count = |view: View| matched_in(&layout(&tasks, &view, &none, today, show));
+        Ok(Overview {
+            today: count(View::Today),
+            upcoming: count(View::Upcoming),
+            inbox: count(View::Inbox),
+            all: count(View::All),
+            projects: project_counts(&tasks),
+            tags: tag_counts(&tasks),
+        })
     }
 
     /// Every live task, and today's date.
@@ -312,6 +336,50 @@ fn families(tasks: &[Task]) -> (Vec<usize>, HashMap<usize, Vec<usize>>) {
 /// one pass: a top-level task is a row under a name when it, or one of its
 /// subtasks, is open and has that name. `names` adds a task's names to the
 /// list it is given.
+/// [`TaskService::projects`] over loaded tasks.
+fn project_counts(tasks: &[Task]) -> Vec<(ProjectRef, usize)> {
+    let by_id = row_counts(tasks, |task, found| {
+        found.extend(task.project.as_ref().map(|p| p.id));
+    });
+    let names: HashMap<ProjectId, &ProjectName> = tasks
+        .iter()
+        .filter_map(|t| t.project.as_ref())
+        .map(|p| (p.id, &p.name))
+        .collect();
+    // Names are unique ignoring case, as the Project view matches them;
+    // merge any rows that still differ only in case.
+    let mut merged: BTreeMap<String, (ProjectId, &ProjectName, usize)> = BTreeMap::new();
+    for (id, count) in by_id {
+        let name = names[&id];
+        let entry = merged
+            .entry(name.as_str().to_ascii_lowercase())
+            .or_insert((id, name, 0));
+        // Keep the ID of the spelling shown.
+        if name < entry.1 {
+            (entry.0, entry.1) = (id, name);
+        }
+        entry.2 += count;
+    }
+    merged
+        .into_values()
+        .map(|(id, name, count)| {
+            let project = ProjectRef {
+                id,
+                name: name.clone(),
+            };
+            (project, count)
+        })
+        .collect()
+}
+
+/// [`TaskService::tags`] over loaded tasks.
+fn tag_counts(tasks: &[Task]) -> Vec<(TagName, usize)> {
+    row_counts(tasks, |task, found| found.extend(task.tags.iter()))
+        .into_iter()
+        .map(|(name, count)| (name.clone(), count))
+        .collect()
+}
+
 fn row_counts<'t, K: Ord>(
     tasks: &'t [Task],
     mut names: impl FnMut(&'t Task, &mut Vec<K>),
@@ -985,5 +1053,43 @@ mod tests {
             }
         }
         assert!(slow.is_empty(), "over 50 ms: {slow:?}");
+    }
+
+    /// The CLI's `work_week`: 1 overdue @work, 2 due today @work with a done
+    /// subtask 3 and an open one 4 due later, and 5 in the inbox.
+    fn work_week(s: &mut TaskService) {
+        add(s, "Fix login bug @work +backend p:h due:2026-10-04");
+        add(s, "Write tests @work due:today");
+        add_under(s, "unit", 2).unwrap();
+        add_under(s, "integration due:2026-10-15", 2).unwrap();
+        complete(s, 3);
+        add(s, "Buy milk");
+    }
+
+    #[test]
+    fn overview_counts_views_projects_and_tags() {
+        let (_tmp, mut s) = service();
+        work_week(&mut s);
+        let overview = s.overview().unwrap();
+        let count = |s: &mut TaskService, view: View| matched_count(&s.view(&view, "").unwrap());
+        assert_eq!(overview.today, count(&mut s, View::Today));
+        assert_eq!(overview.upcoming, count(&mut s, View::Upcoming));
+        assert_eq!(overview.inbox, count(&mut s, View::Inbox));
+        assert_eq!(overview.all, count(&mut s, View::All));
+        assert_eq!(overview.today, 2);
+        assert_eq!(overview.inbox, 1);
+        assert_eq!(overview.projects, s.projects().unwrap());
+        assert_eq!(overview.tags, s.tags().unwrap());
+    }
+
+    #[test]
+    fn matched_count_skips_context_rows_and_unmatched_subtasks() {
+        let (_tmp, mut s) = service();
+        add(&mut s, "Plan trip");
+        add_under(&mut s, "book flights due:today", 1).unwrap();
+        add_under(&mut s, "pack", 1).unwrap();
+        let rows = s.view(&View::Today, "").unwrap();
+        assert!(rows[0].context);
+        assert_eq!(matched_count(&rows), 1);
     }
 }

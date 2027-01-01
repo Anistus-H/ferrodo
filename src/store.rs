@@ -117,6 +117,22 @@ impl Store {
         })
     }
 
+    /// SQLite's `PRAGMA data_version` for this connection: it changes when
+    /// another connection commits, so a long-running reader (the TUI) can
+    /// tell when to reload.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Database`] if it cannot be read.
+    pub fn data_version(&mut self) -> Result<i64> {
+        self.conn
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(|source| Error::Database {
+                context: "cannot read the database's data version".to_string(),
+                source,
+            })
+    }
+
     /// Runs `f` in a read transaction, so all its queries see one snapshot.
     pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Reader<'_>) -> Result<T>) -> Result<T> {
         let tx = self.conn.transaction().map_err(read::read_error)?;
@@ -642,5 +658,26 @@ mod tests {
         assert_eq!(synchronous_for("wal"), "NORMAL");
         assert_eq!(synchronous_for("delete"), "FULL");
         assert_eq!(synchronous_for("truncate"), "FULL");
+    }
+
+    #[test]
+    fn data_version_changes_after_another_connection_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ferrodo.db");
+        let mut watcher = Store::open(&path).unwrap();
+        let before = watcher.data_version().unwrap();
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute("INSERT INTO meta (key, value) VALUES ('x', 'y')", [])
+            .unwrap();
+        assert_ne!(watcher.data_version().unwrap(), before);
+    }
+
+    #[test]
+    fn data_version_is_stable_without_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("ferrodo.db")).unwrap();
+        let first = store.data_version().unwrap();
+        assert_eq!(store.data_version().unwrap(), first);
     }
 }

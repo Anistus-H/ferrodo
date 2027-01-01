@@ -11,7 +11,7 @@ use super::table::{Cell, Line, Table};
 use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
 use crate::service::{
     CompleteReport, DeleteReport, EditReport, RenameOutcome, RenameReport, ReopenReport,
-    TaskDetail, ViewRow,
+    TaskDetail, ViewRow, matched_count,
 };
 
 use super::commands::Output;
@@ -203,7 +203,7 @@ fn summary(rows: &[ViewRow], layout: Layout, today: Date) -> String {
                 .map(|(sub, _)| sub)
         }))
         .collect();
-    let mut parts = vec![count(tasks.len(), "task")];
+    let mut parts = vec![count(matched_count(rows), "task")];
     if !done_view {
         let open_due = |due_on: &dyn Fn(Date) -> bool| {
             tasks
