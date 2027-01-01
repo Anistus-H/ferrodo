@@ -3,6 +3,14 @@
 
 mod action;
 mod app;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by the edit boxes and search from the next commit"
+    )
+)]
+mod input;
 mod keymap;
 pub(crate) mod theme;
 mod update;
