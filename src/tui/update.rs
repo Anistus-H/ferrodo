@@ -12,6 +12,7 @@ use crate::service::{TaskService, View};
 use crate::tui::action::{Action, Effect};
 use crate::tui::app::{App, ListLine, Message, Mode, Pane, PickKind, SideItem};
 use crate::tui::input::Input;
+use crate::tui::widgets;
 
 /// The views `1`…`5` open.
 const NUMBERED: [View; 5] = [
@@ -39,6 +40,7 @@ pub(crate) fn update(
     if app.mode == Mode::Help && scroll_help(app, action) {
         return Ok(Vec::new());
     }
+    let selected = app.selected().map(|task| task.id);
     let mut effects = Vec::new();
     match action {
         Action::MoveDown => move_by(app, 1),
@@ -124,6 +126,14 @@ pub(crate) fn update(
         | Action::ConfirmYes => changes::change(app, action, service),
     }
     scroll_into_view(app);
+    // The detail starts at the top for each task, and never scrolls past
+    // its end (notes can shrink under it too).
+    if app.selected().map(|task| task.id) != selected {
+        app.detail_scroll = 0;
+    }
+    if app.detail_scroll > 0 {
+        app.detail_scroll = app.detail_scroll.min(widgets::detail_max_scroll(app));
+    }
     Ok(effects)
 }
 
@@ -282,9 +292,11 @@ fn move_to(app: &mut App, end: bool) {
             app.detail_scroll = 0;
         }
         Pane::Detail => {
-            if !end {
-                app.detail_scroll = 0;
-            }
+            app.detail_scroll = if end {
+                widgets::detail_max_scroll(app)
+            } else {
+                0
+            };
         }
     }
 }
@@ -537,9 +549,70 @@ mod tests {
         assert_eq!(app.focus, Pane::Detail);
     }
 
+    /// Task 1 with 40 lines of notes, selected, so the detail can scroll.
+    fn long_notes(app: &mut App, s: &mut TaskService) {
+        let notes: Vec<String> = (1..=40).map(|n| format!("line {n}")).collect();
+        let options = crate::service::EditOptions {
+            notes: Some(notes.join("\n")),
+            ..crate::service::EditOptions::default()
+        };
+        s.edit(ids(&[1])[0], "", options).unwrap();
+        app.reload(s).unwrap();
+        select(app, 1);
+    }
+
+    #[test]
+    fn detail_scroll_stops_at_the_end() {
+        let (_tmp, mut s, mut app) = ready();
+        long_notes(&mut app, &mut s);
+        app.focus = Pane::Detail;
+        run(&mut app, &mut s, &[Action::Bottom]);
+        let end = app.detail_scroll;
+        // 40 note lines and the fields, in a pane 28 rows high inside.
+        assert!(end > 20, "{end}");
+        run(&mut app, &mut s, &[Action::MoveDown, Action::HalfPageDown]);
+        assert_eq!(app.detail_scroll, end);
+        run(&mut app, &mut s, &[Action::MoveUp]);
+        assert_eq!(app.detail_scroll, end - 1);
+        // Without notes to scroll, it doesn't move at all.
+        app.focus = Pane::List;
+        run(&mut app, &mut s, &[Action::MoveDown]);
+        app.focus = Pane::Detail;
+        run(&mut app, &mut s, &[Action::MoveDown]);
+        assert_eq!(app.detail_scroll, 0);
+    }
+
+    #[test]
+    fn detail_scroll_resets_on_a_new_selection() {
+        let (tmp, mut s, mut app) = ready();
+        long_notes(&mut app, &mut s);
+        app.focus = Pane::Detail;
+        run(&mut app, &mut s, &[Action::MoveDown, Action::MoveDown]);
+        assert_eq!(app.detail_scroll, 2);
+        // Another fdo completes task 1: the selection moves on.
+        second(&tmp).complete(&ids(&[1]), false).unwrap();
+        run(&mut app, &mut s, &[Action::Tick]);
+        assert_ne!(cursor_id(&app), 1);
+        assert_eq!(app.detail_scroll, 0);
+    }
+
+    #[test]
+    fn picker_cursor_is_clamped_after_a_reload() {
+        let (tmp, mut s, mut app) = ready();
+        run(&mut app, &mut s, &[Action::PickProject]);
+        run(&mut app, &mut s, &[Action::PickerDown, Action::PickerDown]);
+        assert_eq!(app.picker_cursor, 2);
+        // Another fdo deletes the home and travel tasks: one project left.
+        second(&tmp).delete(&ids(&[7, 8]), false).unwrap();
+        run(&mut app, &mut s, &[Action::Tick]);
+        assert_eq!(app.picker_items().len(), 1);
+        assert_eq!(app.picker_cursor, 0);
+    }
+
     #[test]
     fn detail_focus_scrolls_the_detail() {
         let (_tmp, mut s, mut app) = ready();
+        long_notes(&mut app, &mut s);
         app.focus = Pane::Detail;
         run(&mut app, &mut s, &[Action::MoveDown, Action::MoveDown]);
         assert_eq!((app.detail_scroll, app.list_cursor), (2, 0));

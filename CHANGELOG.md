@@ -12,7 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A full-screen terminal UI: run `fdo` (or `fdo tui`) to browse your views, projects and tags,
   fold subtasks, read a task's details, group by project and show tags or done tasks. It draws in
   graphite and steel blue (your terminal's own colours if it can't show 24-bit colour) and picks up
-  changes made from the command line within a second. Changing tasks from it comes next.
+  changes made from the command line within a second.
+- Change tasks from the TUI: `x` completes or reopens, `a` adds (with the view's project, tag or
+  `due:today` filled in), `A` adds a subtask, `e` edits the whole line, `n` opens the notes in your
+  editor, `d d` deletes, `p` cycles the priority, `>` / `<` nest and un-nest, and `u` undoes. Deleting
+  a task with subtasks or completing one with open subtasks asks first; a refused line keeps your
+  text and says why.
+- Live search in the TUI: `/` filters the current view as you type, with the same words as
+  `fdo list`; `esc` clears it.
 
 ## [0.1.1] - 2027-01-01
 

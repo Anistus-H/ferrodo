@@ -15,10 +15,37 @@ use crate::tui::app::App;
 use crate::tui::theme::Theme;
 
 pub(super) fn render(app: &App, frame: &mut Frame, area: Rect, block: Block) {
-    let block = block.padding(Padding::horizontal(1));
+    let paragraph = Paragraph::new(lines(app))
+        .block(block.padding(Padding::horizontal(1)))
+        .wrap(Wrap { trim: false })
+        .scroll((app.detail_scroll, 0));
+    frame.render_widget(paragraph, area);
+}
+
+/// How far the detail can scroll: its wrapped lines past what the pane
+/// shows (0 when it is hidden or everything fits).
+pub(crate) fn max_scroll(app: &App) -> u16 {
+    let Some(area) = app.areas.detail else {
+        return 0;
+    };
+    // Borders, and a column of padding on each side.
+    let width = area.width.saturating_sub(4);
+    if width == 0 {
+        return 0;
+    }
+    let count = Paragraph::new(lines(app))
+        .wrap(Wrap { trim: false })
+        .line_count(width);
+    u16::try_from(count)
+        .unwrap_or(u16::MAX)
+        .saturating_sub(area.height.saturating_sub(2))
+}
+
+/// Every field of the selected task, then its notes; nothing when no task
+/// is selected.
+fn lines(app: &App) -> Vec<Line<'static>> {
     let Some(&(row, sub)) = app.task_lines().get(app.list_cursor) else {
-        frame.render_widget(block, area);
-        return;
+        return Vec::new();
     };
     let theme = &app.options.theme;
     let parent = &app.rows[row];
@@ -100,11 +127,7 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect, block: Block) {
         lines.push(field("Subtasks", format!("{d} of {t} done"), Style::new()));
     }
     lines.extend(notes(theme, task.notes.as_deref()));
-    let paragraph = Paragraph::new(lines)
-        .block(block)
-        .wrap(Wrap { trim: false })
-        .scroll((app.detail_scroll, 0));
-    frame.render_widget(paragraph, area);
+    lines
 }
 
 /// A blank line, `Notes`, then the notes (escaped, tabs as spaces), or a

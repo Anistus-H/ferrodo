@@ -34,7 +34,12 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect, block: Block, foc
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if app.rows.is_empty() {
-        let empty = Span::styled(" no tasks here", theme.muted());
+        let text = if app.search.text().trim().is_empty() {
+            " no tasks here"
+        } else {
+            " no tasks match the search"
+        };
+        let empty = Span::styled(text, theme.muted());
         frame.render_widget(Paragraph::new(empty), inner);
         return;
     }

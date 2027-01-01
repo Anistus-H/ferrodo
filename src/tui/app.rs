@@ -462,6 +462,10 @@ impl App {
         if matches!(items.get(self.side_cursor), Some(SideItem::Heading(_))) {
             self.side_cursor -= 1;
         }
+        // The picker's list may have shrunk.
+        self.picker_cursor = self
+            .picker_cursor
+            .min(self.picker_items().len().saturating_sub(1));
         Ok(())
     }
 

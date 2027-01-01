@@ -1,12 +1,16 @@
 //! `render` (spec §4.3): draws the [`App`] on a frame. Pure: it reads the
 //! state and calls no service.
 
+mod confirm;
 mod detail;
 mod help;
+mod input_box;
 mod picker;
 mod sidebar;
 mod status_bar;
 mod task_list;
+
+pub(crate) use detail::max_scroll as detail_max_scroll;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -65,9 +69,10 @@ pub(crate) fn render(app: &App, keymap: &Keymap, frame: &mut Frame) {
     match app.mode {
         Mode::Help => help::render(app, keymap, frame, screen),
         Mode::Picker(kind) => picker::render(app, kind, frame, screen),
-        // The box, the confirmation and the search line are drawn from a
-        // later commit.
-        Mode::Normal | Mode::Input(_) | Mode::Search | Mode::Confirm(_) => {}
+        Mode::Input(kind) => input_box::render(app, kind, frame, screen),
+        Mode::Confirm(kind) => confirm::render(app, kind, frame, screen),
+        // The search line is the status bar's.
+        Mode::Normal | Mode::Search => {}
     }
 }
 
@@ -120,12 +125,17 @@ fn view_name(view: &View) -> String {
     }
 }
 
-/// `Today (4)`, `@work (7 + 2 done)`, `+backend (2)`.
+/// `Today (4)`, `@work (7 + 2 done)`, `+backend (2)`, then ` /query` while
+/// a search is on.
 fn list_title(app: &App) -> String {
     let name = view_name(&app.view);
-    match app.counts() {
+    let title = match app.counts() {
         (open, 0) if !app.show_done || app.view == View::Done => format!("{name} ({open})"),
         (open, done) => format!("{name} ({open} + {done} done)"),
+    };
+    match app.search.text().trim() {
+        "" => title,
+        query => format!("{title} /{query}"),
     }
 }
 
@@ -148,8 +158,12 @@ fn popup<'a>(theme: &Theme, frame: &mut Frame, area: Rect, title: &str, hint: &s
     frame.render_widget(Clear, area);
     let mut block = Block::bordered()
         .border_type(theme.borders)
-        .title(Span::styled(format!(" {title} "), theme.accent_style()))
-        .title_bottom(Line::from(Span::styled(format!(" {hint} "), theme.muted())).right_aligned());
+        .title(Span::styled(format!(" {title} "), theme.accent_style()));
+    if !hint.is_empty() {
+        block = block.title_bottom(
+            Line::from(Span::styled(format!(" {hint} "), theme.muted())).right_aligned(),
+        );
+    }
     if theme.modern && theme.colored {
         block = block
             .border_style(Style::new().fg(theme.accent))
@@ -552,5 +566,156 @@ mod tests {
             cell.modifier
                 .contains(ratatui::style::Modifier::CROSSED_OUT)
         );
+    }
+
+    // ---- changing tasks (PR 2) -------------------------------------------
+
+    fn input_key(code: ratatui::crossterm::event::KeyCode) -> Action {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        Action::InputKey(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn type_text(app: &mut App, s: &mut TaskService, text: &str) {
+        use ratatui::crossterm::event::KeyCode;
+        for c in text.chars() {
+            act(app, s, &[input_key(KeyCode::Char(c))]);
+        }
+    }
+
+    #[test]
+    fn add_box_100x24() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::Add]);
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn edit_box_with_error_100x24() {
+        use ratatui::crossterm::event::KeyCode;
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::Edit]);
+        type_text(&mut app, &mut s, " p:zz");
+        act(&mut app, &mut s, &[input_key(KeyCode::Enter)]);
+        assert!(app.input_error.is_some());
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn subtask_box_100x24() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        select(&mut app, 2);
+        act(&mut app, &mut s, &[Action::AddSubtask]);
+        type_text(&mut app, &mut s, "docs");
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn delete_confirm_100x24() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        select(&mut app, 2);
+        act(&mut app, &mut s, &[Action::Delete]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(
+            screen.contains("Delete \"Write tests\" and its 2 subtasks?"),
+            "{screen}"
+        );
+        insta::assert_snapshot!(terminal.backend());
+    }
+
+    #[test]
+    fn complete_confirm_100x24() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        select(&mut app, 2);
+        act(&mut app, &mut s, &[Action::ToggleDone]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(
+            screen.contains("Complete \"Write tests\" and its 1 open subtask?"),
+            "{screen}"
+        );
+        insta::assert_snapshot!(terminal.backend());
+    }
+
+    #[test]
+    fn search_line_100x24() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::OpenView(3), Action::Search]);
+        type_text(&mut app, &mut s, "@work");
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn search_error_100x24() {
+        use ratatui::crossterm::event::KeyCode;
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::OpenView(3), Action::Search]);
+        type_text(&mut app, &mut s, "Fix p:h");
+        act(&mut app, &mut s, &[input_key(KeyCode::Backspace)]);
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn list_title_shows_the_search_and_an_empty_result_says_so() {
+        use ratatui::crossterm::event::KeyCode;
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::OpenView(3), Action::Search]);
+        type_text(&mut app, &mut s, "zzz");
+        act(&mut app, &mut s, &[input_key(KeyCode::Enter)]);
+        let terminal = draw(&app);
+        let screen: String = (0..24).map(|y| row(&terminal, y)).collect();
+        assert!(screen.contains("All (0) /zzz"), "{screen}");
+        assert!(screen.contains("no tasks match the search"), "{screen}");
+    }
+
+    #[test]
+    fn long_input_scrolls_60x20() {
+        let (_tmp, mut s, mut app) = with_fixture(60, 20);
+        act(&mut app, &mut s, &[Action::OpenView(2), Action::Add]);
+        type_text(
+            &mut app,
+            &mut s,
+            "Write the quarterly report for the board with all the numbers @work p:h",
+        );
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn help_with_editing_keys_80x24() {
+        let (_tmp, mut s, mut app) = with_fixture(80, 24);
+        act(&mut app, &mut s, &[Action::Help]);
+        act(&mut app, &mut s, &[Action::MoveDown; 10]);
+        insta::assert_snapshot!(draw(&app).backend());
+    }
+
+    #[test]
+    fn input_cursor_is_placed_by_width() {
+        use ratatui::crossterm::event::KeyCode;
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::OpenView(2), Action::Add]);
+        type_text(&mut app, &mut s, "修复 bug");
+        act(&mut app, &mut s, &[input_key(KeyCode::Left); 4]);
+        let mut terminal = draw(&app);
+        let box_text_row = app.areas.status.y - 2;
+        // Border, a space, then `修复` (4 columns).
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            ratatui::layout::Position::new(6, box_text_row)
+        );
+    }
+
+    #[test]
+    fn picker_long_query_keeps_the_cursor_inside() {
+        let (_tmp, mut s, mut app) = with_fixture(100, 24);
+        act(&mut app, &mut s, &[Action::PickProject]);
+        for c in "averyveryverylongprojectnamethatdoesnotfitatall".chars() {
+            act(&mut app, &mut s, &[Action::PickerInput(c)]);
+        }
+        let mut terminal = draw(&app);
+        let cursor = terminal.get_cursor_position().unwrap();
+        // The 40-wide box starts at column 30; its right border is column 69.
+        assert!(cursor.x < 69, "{cursor:?}");
+        let line = row(&terminal, cursor.y);
+        assert!(line.contains("notfitatall"), "{line}");
     }
 }

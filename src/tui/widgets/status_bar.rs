@@ -20,7 +20,6 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
         format!("{}/{}", app.list_cursor + 1, count)
     };
     let (mode, mode_color) = mode(app);
-    let message = message(app, keymap);
     let toggles: Vec<&str> = [
         (app.show_done, "done"),
         (app.group, "by project"),
@@ -37,7 +36,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             Style::new().add_modifier(Modifier::REVERSED)
         }
     };
-    let (inner, left, right) = if theme.modern {
+    let (inner, mut left, right) = if theme.modern {
         if theme.colored {
             let base = Style::new().bg(theme.surface).fg(theme.text);
             frame.render_widget(Block::new().style(base), area);
@@ -45,7 +44,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
         let mode_style = block_style(mode_color)
             .fg(theme.on_accent)
             .add_modifier(Modifier::BOLD);
-        let mut left = vec![
+        let left = vec![
             Span::styled(
                 format!(" {mode} "),
                 if theme.colored {
@@ -64,7 +63,6 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             ),
             Span::raw("  "),
         ];
-        left.extend(message);
         let mut right = Vec::new();
         for name in toggles {
             let style = if theme.colored {
@@ -81,8 +79,7 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
         let block = Block::new().borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let mut left = vec![Span::styled(format!(" {position}  "), theme.muted())];
-        left.extend(message);
+        let left = vec![Span::styled(format!(" {position}  "), theme.muted())];
         let mut right = Vec::new();
         if !toggles.is_empty() {
             let text = format!("showing {}   ", toggles.join(" · "));
@@ -97,6 +94,19 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
         u16::try_from(right.iter().map(Span::width).sum::<usize>()).unwrap_or(u16::MAX);
     let [l, r] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(inner);
+    let prefix = left.iter().map(Span::width).sum::<usize>();
+    if app.mode == Mode::Search {
+        let room = usize::from(l.width).saturating_sub(prefix + 1);
+        let (text, column) = app.search.view(room);
+        left.push(Span::styled(format!("/{text}"), theme.fg(theme.yellow)));
+        if let Some(error) = &app.search_error {
+            left.push(Span::styled(format!("  {error}"), theme.muted()));
+        }
+        let x = u16::try_from(prefix + 1).unwrap_or(u16::MAX);
+        frame.set_cursor_position((l.x.saturating_add(x).saturating_add(column), l.y));
+    } else {
+        left.extend(message(app, keymap));
+    }
     frame.render_widget(Paragraph::new(Line::from(left)), l);
     frame.render_widget(Paragraph::new(Line::from(right)), r);
 }

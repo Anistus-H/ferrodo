@@ -1,0 +1,25 @@
+---
+source: src/tui/widgets.rs
+assertion_line: 680
+expression: draw(&app).backend()
+---
+"╭ Views ─────────────╮╭ Inbox (1) ─────────────────────────╮"
+"│   Today          2 ││▌  ○ Buy milk                       │"
+"│   Upcoming       3 ││                                    │"
+"│ ▌ Inbox          1 ││                                    │"
+"│   All            6 ││                                    │"
+"│   Done             ││                                    │"
+"│ PROJECTS           ││                                    │"
+"│   home           1 ││                                    │"
+"│   travel         1 ││                                    │"
+"│   work           3 ││                                    │"
+"│ TAGS               ││                                    │"
+"│   +backend       1 ││                                    │"
+"│   +trip          1 ││                                    │"
+"│                    ││                                    │"
+"│                    ││                                    │"
+"│                    ││                                    │"
+"╭ Add task ────────────────────────────────────────────────╮"
+"│ erly report for the board with all the numbers @work p:h │"
+"╰───────────────────────────────── enter save · esc cancel ╯"
+" ADD  1/1                                            ? help "
