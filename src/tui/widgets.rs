@@ -330,7 +330,10 @@ mod tests {
         assert!(top.contains("move down") && top.contains("↓ more"), "{top}");
         act(&mut app, &mut s, &[Action::Bottom]);
         let bottom = screen(&app);
-        assert!(bottom.contains("quit") && bottom.contains("↑ more"), "{bottom}");
+        assert!(
+            bottom.contains("quit") && bottom.contains("↑ more"),
+            "{bottom}"
+        );
     }
 
     #[test]

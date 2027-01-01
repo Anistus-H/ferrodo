@@ -1,6 +1,8 @@
 //! `update` (spec §4.3): carries out an [`Action`] on the [`App`], calling
 //! the service when data must be read again.
 
+mod changes;
+
 use crate::error::Result;
 use crate::service::{TaskService, View};
 use crate::tui::action::{Action, Effect};
@@ -57,7 +59,12 @@ pub(crate) fn update(
         | Action::PickerDown
         | Action::PickerUp
         | Action::PickerOpen => picker(app, action, service)?,
-        Action::Cancel => app.mode = Mode::Normal,
+        Action::Cancel => {
+            if matches!(app.mode, Mode::Confirm(_)) {
+                app.message = Some(Message::info("cancelled"));
+            }
+            app.mode = Mode::Normal;
+        }
         Action::ShowDone | Action::GroupByProject | Action::ShowTags => {
             toggle(app, action, service)?;
         }
@@ -85,7 +92,9 @@ pub(crate) fn update(
             app.size = (width, height);
             app.layout();
         }
-        // Changing tasks and search come in the next commits.
+        // Search comes in the next commit.
+        Action::Search | Action::ClearSearch => {}
+        Action::InputKey(_) if app.mode == Mode::Search => {}
         Action::ToggleDone
         | Action::Add
         | Action::AddSubtask
@@ -96,10 +105,8 @@ pub(crate) fn update(
         | Action::Indent
         | Action::Outdent
         | Action::Undo
-        | Action::Search
-        | Action::ClearSearch
         | Action::InputKey(_)
-        | Action::ConfirmYes => {}
+        | Action::ConfirmYes => changes::change(app, action, service),
     }
     scroll_into_view(app);
     Ok(effects)

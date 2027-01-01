@@ -32,7 +32,6 @@ pub(crate) enum PickKind {
 }
 
 /// What the add / edit box is for.
-#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InputKind {
     Add,
@@ -42,7 +41,6 @@ pub(crate) enum InputKind {
 }
 
 /// What a confirmation asks.
-#[allow(dead_code, reason = "until the editing actions use it (next commits)")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConfirmKind {
     /// Delete a task with its subtasks.
@@ -82,7 +80,6 @@ impl Message {
     }
 
     /// The error's own words (its hint is for the command line).
-    #[allow(dead_code, reason = "until the editing actions use it (next commits)")]
     pub(crate) fn error(err: &Error) -> Self {
         Self {
             text: err.to_string(),
