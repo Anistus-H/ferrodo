@@ -501,6 +501,7 @@ dependencies = [
  "predicates",
  "proptest",
  "ratatui",
+ "ratatui-widgets",
  "rusqlite",
  "serde",
  "serde_json",

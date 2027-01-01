@@ -9,12 +9,13 @@ use jiff::tz::TimeZone;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::cli::output::{date_heading, upcoming_date};
+use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::model::{ShortId, Task, TaskId};
 use crate::service::{Overview, TaskService, View, ViewRow, matched_count};
 use crate::tui::input::Input;
 use crate::tui::keymap::Keymap;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Look, Theme};
 
 /// A pane that can have the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +150,21 @@ pub(crate) struct Options {
     /// For completion dates.
     pub tz: TimeZone,
     pub theme: Theme,
+    /// What the terminal can show (to rebuild the theme).
+    #[allow(dead_code, reason = "until the config reload uses it (next commits)")]
+    pub look: Look,
+}
+
+impl Options {
+    /// The options `config` asks for, on a terminal that can show `look`.
+    pub(crate) fn new(config: &Config, look: Look, tz: TimeZone) -> Self {
+        Self {
+            date_format: config.date_format.clone(),
+            tz,
+            theme: Theme::build(config, look),
+            look,
+        }
+    }
 }
 
 /// Everything the screen shows.
@@ -294,7 +310,8 @@ impl App {
     /// moves the focus off a pane that is no longer shown.
     pub(crate) fn layout(&mut self) {
         let screen = Rect::new(0, 0, self.size.0, self.size.1);
-        let status_height = if self.options.theme.modern { 1 } else { 2 };
+        let joined = self.options.theme.joined();
+        let status_height = if joined { 2 } else { 1 };
         let [main, status] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(status_height)]).areas(screen);
         let panes = self.panes();
@@ -307,8 +324,8 @@ impl App {
             Pane::Detail => Constraint::Length(detail_width),
         });
         let mut rects = Layout::horizontal(constraints).split(main).to_vec();
-        if !self.options.theme.modern {
-            // The plain look shares one border column between neighbours.
+        if joined {
+            // The joined look shares one border column between neighbours.
             for rect in rects.iter_mut().skip(1) {
                 rect.x = rect.x.saturating_sub(1);
                 rect.width += 1;
@@ -663,14 +680,13 @@ pub(crate) mod fixture {
     use super::*;
     use crate::model::{ShortId, Status};
     use crate::service::test_support::*;
-    use crate::tui::theme::Theme;
 
     pub(crate) fn options() -> Options {
-        Options {
-            date_format: "%b %d".to_string(),
-            tz: TimeZone::UTC,
-            theme: Theme::ferrodo_dark(),
-        }
+        let look = Look {
+            colored: true,
+            truecolor: true,
+        };
+        Options::new(&Config::default(), look, TimeZone::UTC)
     }
 
     pub(crate) fn ids(list: &[u64]) -> Vec<ShortId> {

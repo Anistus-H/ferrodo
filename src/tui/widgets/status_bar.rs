@@ -36,7 +36,9 @@ pub(super) fn render(app: &App, keymap: &Keymap, frame: &mut Frame, area: Rect) 
             Style::new().add_modifier(Modifier::REVERSED)
         }
     };
-    let (inner, mut left, right) = if theme.modern {
+    // Its own bar, or the bottom of the joined look's frame.
+    let boxed = !theme.joined();
+    let (inner, mut left, right) = if boxed {
         if theme.colored {
             let base = Style::new().bg(theme.surface).fg(theme.text);
             frame.render_widget(Block::new().style(base), area);

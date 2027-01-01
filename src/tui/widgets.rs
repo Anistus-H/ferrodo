@@ -93,7 +93,7 @@ fn pane_block<'a>(theme: &Theme, title: &str, focused: bool, joins: Joins) -> Bl
         theme.muted()
     };
     let title = Span::styled(format!(" {title} "), title_style);
-    if theme.modern {
+    if !theme.joined() {
         let border = if focused { theme.accent } else { theme.border };
         return Block::bordered()
             .border_type(theme.borders)
@@ -717,5 +717,46 @@ mod tests {
         assert!(cursor.x < 69, "{cursor:?}");
         let line = row(&terminal, cursor.y);
         assert!(line.contains("notfitatall"), "{line}");
+    }
+
+    fn configured(text: &str, look: crate::tui::theme::Look, w: u16, h: u16) -> App {
+        let (tmp, mut s) = service();
+        fixture(&mut s);
+        let config = crate::config::Config::parse(text).unwrap();
+        let options = Options::new(&config, look, jiff::tz::TimeZone::UTC);
+        let app = app_sized(&mut s, options, w, h);
+        // The database can go: drawing reads only the app.
+        drop((tmp, s));
+        app
+    }
+
+    #[test]
+    fn light_theme_thick_borders_100x24() {
+        let look = crate::tui::theme::Look {
+            colored: true,
+            truecolor: true,
+        };
+        let app = configured(
+            "[ui]\ntheme = \"ferrodo-light\"\nborders = \"thick\"",
+            look,
+            100,
+            24,
+        );
+        let terminal = draw(&app);
+        assert_eq!(
+            terminal.backend().buffer()[(50, 10)].bg,
+            Color::Rgb(0xf6, 0xf7, 0xf9)
+        );
+        insta::assert_snapshot!(terminal.backend());
+    }
+
+    #[test]
+    fn terminal_theme_rounded_boxes_80x24() {
+        let look = crate::tui::theme::Look {
+            colored: true,
+            truecolor: false,
+        };
+        let app = configured("[ui]\nborders = \"rounded\"", look, 80, 24);
+        insta::assert_snapshot!(draw(&app).backend());
     }
 }

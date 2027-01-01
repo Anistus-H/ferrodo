@@ -123,11 +123,8 @@ fn tui(cli: Cli) -> Result<()> {
     let mut service = open_service(cli.db, &config)?;
     let colored = stream_color(cli.color, true, std::env::var_os("NO_COLOR").as_deref());
     let truecolor = tui::theme::truecolor(std::env::var_os("COLORTERM").as_deref());
-    let options = tui::Options {
-        date_format: config.date_format.clone(),
-        tz: jiff::tz::TimeZone::system(),
-        theme: tui::theme::pick(colored, truecolor),
-    };
+    let look = tui::theme::Look { colored, truecolor };
+    let options = tui::Options::new(&config, look, jiff::tz::TimeZone::system());
     let editor = editor::ShellEditor::from_env(config.editor.zip(config_path.path));
     tui::run(&mut service, options, &editor)
 }
