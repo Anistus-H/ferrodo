@@ -13,5 +13,8 @@ pub mod parse;
 pub mod recur;
 pub mod service;
 pub mod store;
+// Wired to `fdo` in the last step of the TUI work; until then only tests use it.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) mod tui;
 
 pub use error::{Error, Result};

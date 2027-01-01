@@ -7,9 +7,9 @@ mod config_commands;
 mod docs;
 mod editor;
 mod files;
-mod format;
-mod output;
-mod style;
+pub(crate) mod format;
+pub(crate) mod output;
+pub(crate) mod style;
 mod table;
 
 use std::ffi::OsString;
