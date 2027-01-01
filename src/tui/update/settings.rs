@@ -107,7 +107,7 @@ fn apply(
     }
     app.options = Options::new(config, old.look, old.tz.clone());
     *keymap = Keymap::new(&config.keys);
-    app.help_len = keymap.help_rows().len();
+    app.help_len = keymap.help_lines().len();
     service.set_settings(config.settings());
     app.layout();
     app.reload(service)

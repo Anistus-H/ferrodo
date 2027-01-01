@@ -180,7 +180,7 @@ pub(crate) fn run(
     let options = Options::new(config, look, jiff::tz::TimeZone::system());
     let mut app = App::new(service, options, (size.width, size.height))?;
     let mut keymap = Keymap::new(&config.keys);
-    app.help_len = keymap.help_rows().len();
+    app.help_len = keymap.help_lines().len();
     let mut screen = TerminalScreen {
         terminal,
         editor: editor_for(config, config_path),
@@ -669,7 +669,7 @@ mod tests {
             text.starts_with("config.toml:2:9: theme \"drak\" is not one of auto,"),
             "{text}"
         );
-        assert!(text.ends_with(" · , , to fix it"), "{text}");
+        assert!(text.ends_with(" · ,, to fix it"), "{text}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
         // `,` again opens the same file, and fixing it applies.
         let edited = press_with_config(
@@ -699,7 +699,7 @@ mod tests {
             writes(text),
         );
         let (text, _) = message(&app).unwrap();
-        assert!(text.contains(" (+2 more) · , , to fix it"), "{text}");
+        assert!(text.contains(" (+2 more) · ,, to fix it"), "{text}");
     }
 
     #[test]
@@ -772,7 +772,7 @@ mod tests {
         let q = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         assert_eq!(keymap.resolve(app.mode, q('Q'), now), Some(Action::Quit));
         assert_eq!(keymap.resolve(app.mode, q('q'), now), None);
-        assert_eq!(app.help_len, keymap.help_rows().len());
+        assert_eq!(app.help_len, keymap.help_lines().len());
         // The fix-it hint names the key that opens the config now.
         press_with_config(&mut app, &mut s, &mut keymap, "S", &path, writes("x = 1\n"));
         let (text, _) = message(&app).unwrap();

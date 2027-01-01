@@ -42,6 +42,7 @@ impl Key {
     /// `j`, `↓`, `ctrl-d`, `home`.
     fn name(self) -> String {
         let base = match self.0 {
+            KeyCode::Char(' ') => "space".to_string(),
             KeyCode::Char(c) => c.to_string(),
             KeyCode::Down => "↓".to_string(),
             KeyCode::Up => "↑".to_string(),
@@ -72,6 +73,38 @@ struct Entry {
     action: Action,
     keys: Vec<Vec<Key>>,
     help: Option<(&'static str, Option<&'static str>)>,
+    /// The help's group it's listed under.
+    group: &'static str,
+}
+
+/// The help's groups: each starts at the named action (in [`HELP`] order).
+const GROUPS: [(&str, &str); 5] = [
+    ("move_down", "Move"),
+    ("toggle_done", "Change"),
+    ("search", "Find"),
+    ("show_done", "Show"),
+    ("edit_config", "General"),
+];
+
+/// A line of the help overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HelpLine {
+    /// A group's name.
+    Heading(&'static str),
+    /// The gap before a heading.
+    Blank,
+    /// The keys (`j | ↓`, `gg | home`) and what they do.
+    Key(String, &'static str),
+}
+
+/// A sequence as the help writes it: single characters together (`gg`,
+/// `,,`), anything longer apart (`ctrl-x ctrl-s`).
+fn sequence_text(sequence: &[Key]) -> String {
+    let plain = sequence
+        .iter()
+        .all(|key| key.1 == KeyModifiers::NONE && matches!(key.0, KeyCode::Char(c) if c != ' '));
+    let names: Vec<String> = sequence.iter().map(|key| key.name()).collect();
+    names.join(if plain { "" } else { " " })
 }
 
 /// The key table, and the first key of a sequence being typed.
@@ -180,6 +213,7 @@ impl Keymap {
             let name = format!("view_{n}");
             keys.get(&name) == defaults.get(&name)
         });
+        let mut group = GROUPS[0].1;
         let entries = HELP
             .iter()
             .map(|&(name, action, help)| {
@@ -195,10 +229,14 @@ impl Keymap {
                     Action::OpenView(_) if views_default => None,
                     _ => Some((help, None)),
                 };
+                if let Some((_, heading)) = GROUPS.iter().find(|(first, _)| *first == name) {
+                    group = heading;
+                }
                 Entry {
                     action,
                     keys: sequences,
                     help,
+                    group,
                 }
             })
             .collect();
@@ -298,8 +336,7 @@ impl Keymap {
     /// How `action`'s first key is written (`,`, `g g`), if it has one.
     pub(crate) fn key_name(&self, action: Action) -> Option<String> {
         let entry = self.entries.iter().find(|e| e.action == action)?;
-        let keys = entry.keys.first()?;
-        Some(keys.iter().map(|k| k.name()).collect::<Vec<_>>().join(" "))
+        entry.keys.first().map(|keys| sequence_text(keys))
     }
 
     /// The first key of a sequence being typed, for the status bar.
@@ -307,33 +344,48 @@ impl Keymap {
         self.pending.map(|(key, _)| key.name())
     }
 
-    /// The help overlay's rows: the keys (`j ↓`, `g g  home`) and what they
+    /// The help's key rows, without groups: the keys (`j | ↓`, `gg | home`) and what they
     /// do, in table order.
+    #[cfg(test)]
     pub(crate) fn help_rows(&self) -> Vec<(String, &'static str)> {
-        self.entries
-            .iter()
-            .filter_map(|e| {
-                let (desc, label) = e.help.filter(|_| !e.keys.is_empty())?;
-                let keys = label.map_or_else(
-                    || {
-                        let names: Vec<String> = e
-                            .keys
-                            .iter()
-                            .map(|seq| seq.iter().map(|k| k.name()).collect::<Vec<_>>().join(" "))
-                            .collect();
-                        let sep = if e.keys.iter().any(|seq| seq.len() > 1) {
-                            "  "
-                        } else {
-                            " "
-                        };
-                        names.join(sep)
-                    },
-                    str::to_string,
-                );
-                Some((keys, desc))
-            })
-            .collect()
+        self.entries.iter().filter_map(help_row).collect()
     }
+
+    /// The help overlay's lines: the rows under their groups' headings,
+    /// with a gap before each heading but the first. A group whose actions
+    /// all lost their keys is left out.
+    pub(crate) fn help_lines(&self) -> Vec<HelpLine> {
+        let mut lines = Vec::new();
+        let mut group = None;
+        for entry in &self.entries {
+            let Some((keys, what)) = help_row(entry) else {
+                continue;
+            };
+            if group != Some(entry.group) {
+                if !lines.is_empty() {
+                    lines.push(HelpLine::Blank);
+                }
+                lines.push(HelpLine::Heading(entry.group));
+                group = Some(entry.group);
+            }
+            lines.push(HelpLine::Key(keys, what));
+        }
+        lines
+    }
+}
+
+/// An entry's help row: its keys (alternatives split by ` | `) and what
+/// it does; none without keys or help.
+fn help_row(entry: &Entry) -> Option<(String, &'static str)> {
+    let (what, label) = entry.help.filter(|_| !entry.keys.is_empty())?;
+    let keys = label.map_or_else(
+        || {
+            let names: Vec<String> = entry.keys.iter().map(|seq| sequence_text(seq)).collect();
+            names.join(" | ")
+        },
+        str::to_string,
+    );
+    Some((keys, what))
 }
 
 /// The picker's fixed keys: typing narrows, arrows move, enter opens.
@@ -628,7 +680,7 @@ mod tests {
         assert_eq!(find("add a subtask"), Some("A"));
         assert_eq!(find("edit"), Some("e"));
         assert_eq!(find("notes in your editor"), Some("n"));
-        assert_eq!(find("delete"), Some("d d"));
+        assert_eq!(find("delete"), Some("dd"));
         assert_eq!(find("cycle priority"), Some("p"));
         assert_eq!(find("make a subtask"), Some(">"));
         assert_eq!(find("promote"), Some("<"));
@@ -645,8 +697,8 @@ mod tests {
                 .find(|(_, d)| *d == desc)
                 .map(|(k, _)| k.as_str())
         };
-        assert_eq!(find("move down"), Some("j ↓"));
-        assert_eq!(find("top"), Some("g g  home"));
+        assert_eq!(find("move down"), Some("j | ↓"));
+        assert_eq!(find("top"), Some("gg | home"));
         assert_eq!(find("half a page down"), Some("ctrl-d"));
         assert_eq!(find("Today Upcoming Inbox All Done"), Some("1 … 5"));
         assert_eq!(find("quit"), Some("q"));
@@ -681,7 +733,7 @@ mod tests {
         assert_eq!(normal(&mut map, ch(',')), Some(Action::EditConfig));
         let rows = map.help_rows();
         assert!(
-            rows.contains(&(", ,".to_string(), "edit the settings")),
+            rows.contains(&(",,".to_string(), "edit the settings")),
             "{rows:?}"
         );
     }
@@ -724,5 +776,56 @@ mod tests {
         let names: Vec<&str> = HELP.iter().map(|(name, _, _)| *name).collect();
         let actions: Vec<&str> = crate::config::ACTIONS.iter().map(|(a, _)| *a).collect();
         assert_eq!(names, actions);
+    }
+
+    #[test]
+    fn sequences_are_written_together_and_alternatives_split_by_a_bar() {
+        let rows = Keymap::new(&keys(
+            "delete = [\"ctrl-x ctrl-d\"]\nquit = [\"space\", \"Q\"]\ntop = [\"g home\"]",
+        ))
+        .help_rows();
+        let find = |desc: &str| {
+            rows.iter()
+                .find(|(_, d)| *d == desc)
+                .map(|(k, _)| k.clone())
+        };
+        assert_eq!(find("delete").as_deref(), Some("ctrl-x ctrl-d"));
+        assert_eq!(find("quit").as_deref(), Some("space | Q"));
+        assert_eq!(find("top").as_deref(), Some("g home"));
+        assert_eq!(find("bottom").as_deref(), Some("G | end"));
+    }
+
+    #[test]
+    fn help_is_grouped() {
+        let map = Keymap::default();
+        let lines = map.help_lines();
+        let headings: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| match line {
+                HelpLine::Heading(heading) => Some(*heading),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headings, ["Move", "Change", "Find", "Show", "General"]);
+        assert_eq!(lines[0], HelpLine::Heading("Move"));
+        assert_eq!(lines[1], HelpLine::Key("j | ↓".to_string(), "move down"));
+        let change = lines
+            .iter()
+            .position(|line| *line == HelpLine::Heading("Change"))
+            .unwrap();
+        assert_eq!(lines[change - 1], HelpLine::Blank);
+        assert_eq!(
+            lines[change + 1],
+            HelpLine::Key("x".to_string(), "done / reopen")
+        );
+        assert_eq!(lines.len(), map.help_rows().len() + 5 + 4);
+        assert_eq!(lines.last(), Some(&HelpLine::Key("q".to_string(), "quit")));
+    }
+
+    #[test]
+    fn an_empty_group_loses_its_heading() {
+        let lines = Keymap::new(&keys("edit_config = []\nhelp = []\nquit = []")).help_lines();
+        assert!(!lines.contains(&HelpLine::Heading("General")));
+        assert_ne!(lines.last(), Some(&HelpLine::Blank));
     }
 }

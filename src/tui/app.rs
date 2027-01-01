@@ -271,7 +271,7 @@ impl App {
             picker_query: String::new(),
             picker_cursor: 0,
             help_scroll: 0,
-            help_len: Keymap::default().help_rows().len(),
+            help_len: Keymap::default().help_lines().len(),
             size,
             areas: Areas::default(),
             today: service.today(),
