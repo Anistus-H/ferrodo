@@ -7,7 +7,7 @@ fn broken_config_stops_commands() {
     let home = Home::new();
     let file = home.config("[ui]\nsidebr = 1\n");
     let expected = format!(
-        "error: {}:2:1: unknown key \"sidebr\" in [ui]\nhint: run 'fdo config check' to check it\n",
+        "error: {}:2:1: unknown key \"sidebr\" in [ui] (did you mean \"sidebar\"?)\nhint: run 'fdo config check' to check it\n",
         file.display()
     );
     for args in [&["list"][..], &["-q", "add", "x"][..]] {
@@ -237,7 +237,7 @@ fn config_check_reports() {
         .code(1)
         .stdout("")
         .stderr(format!(
-            "error: {shown}:2:1: unknown key \"sidebr\" in [ui]\n\
+            "error: {shown}:2:1: unknown key \"sidebr\" in [ui] (did you mean \"sidebar\"?)\n\
              error: {shown}:3:1: unknown key \"zz\" in [ui]\n"
         ));
     home.fdo()
