@@ -110,7 +110,9 @@ fn on_selection(app: &mut App, action: Action, service: &mut TaskService) -> Res
             let report = service.edit(id, next, EditOptions::default())?;
             changed(app, service, task.id, &[edited(&report)])?;
         }
-        Action::Indent => {
+        // A subtask is already under the nearest top-level task above it:
+        // its parent.
+        Action::Indent if task.parent.is_none() => {
             // The nearest top-level task above the selection.
             let above = app.task_lines()[..app.list_cursor]
                 .iter()
@@ -143,6 +145,10 @@ fn move_task(
         ..EditOptions::default()
     };
     let report = service.edit(id, "", options)?;
+    if !report.changed {
+        app.message = Some(Message::info(edited(&report)));
+        return Ok(());
+    }
     if let Some(parent) = report.task.parent {
         app.folded.remove(&parent);
     }
@@ -592,6 +598,15 @@ mod tests {
         // A top-level task has nothing to come out of.
         run(&mut app, &mut s, &[Action::Outdent]);
         assert_eq!(message(&app), None);
+    }
+
+    #[test]
+    fn indent_on_a_subtask_does_nothing() {
+        let (_tmp, mut s, mut app) = ready();
+        select(&mut app, 4);
+        run(&mut app, &mut s, &[Action::Indent]);
+        assert_eq!(message(&app), None);
+        assert_eq!(parent_of(&mut s, 4), Some(2));
     }
 
     #[test]

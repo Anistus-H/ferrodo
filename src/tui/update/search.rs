@@ -206,6 +206,33 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_search_left_active_still_shows_changes() {
+        let (tmp, mut s, mut app) = ready();
+        run(&mut app, &mut s, &[Action::Search]);
+        type_text(&mut app, &mut s, "Fix p:h");
+        run(
+            &mut app,
+            &mut s,
+            &[key(KeyCode::Backspace), key(KeyCode::Enter)],
+        );
+        assert!(app.search_error.is_some());
+        assert_eq!(task_ids(&app), [1]);
+        let all = app.overview.all;
+        // Another fdo adds a task the last good search matches.
+        second(&tmp)
+            .add("Fix the fence p:h", crate::service::AddOptions::default())
+            .unwrap();
+        run(&mut app, &mut s, &[Action::Tick]);
+        assert_eq!(task_ids(&app), [1, 10]);
+        assert_eq!(app.overview.all, all + 1);
+        // A change made here shows too.
+        select(&mut app, 1);
+        run(&mut app, &mut s, &[Action::Delete]);
+        assert_eq!(task_ids(&app), [10]);
+        assert_eq!(app.overview.all, all);
+    }
+
+    #[test]
     fn sidebar_counts_ignore_the_search() {
         let (_tmp, mut s, mut app) = ready();
         let before = app.overview.clone();

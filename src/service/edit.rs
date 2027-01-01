@@ -204,7 +204,9 @@ struct Plan {
 }
 
 /// The changes that turn `task` into `draft`. An unwritten `due:` removes
-/// the date, unless the task has none (then `every:` implies one).
+/// the date (a repeating task keeping `every:` is then refused), except
+/// when `every:` is added to a task that doesn't repeat yet: it keeps its
+/// date, or gets the one `every:` implies.
 fn differences(task: &Task, draft: &TaskDraft, due_written: bool) -> EditChanges {
     fn change<T: PartialEq + Clone>(old: Option<&T>, new: Option<&T>) -> Change<T> {
         match new {
@@ -221,10 +223,13 @@ fn differences(task: &Task, draft: &TaskDraft, due_written: bool) -> EditChanges
         (new, old) => change(old, new.as_ref()),
     };
     let old_due = task.schedule.due();
+    let repeats = task.schedule.recurrence().is_some();
     let due = match (due_written, old_due) {
         (true, _) => change(old_due.as_ref(), draft.due.as_ref()),
-        (false, Some(_)) => Change::Clear,
-        (false, None) => Change::Keep,
+        // Leaving `due:` out removes the date, unless the line only adds
+        // `every:` to a dated task (the series starts on its date).
+        (false, Some(_)) if repeats || draft.every.is_none() => Change::Clear,
+        (false, _) => Change::Keep,
     };
     EditChanges {
         project,
@@ -988,6 +993,19 @@ mod tests {
         replace(&mut service, 1, "Pay rent due:2026-10-15").unwrap();
         let task = get(&mut service, 1);
         assert_eq!(task.schedule, Schedule::Due(d("2026-10-15")));
+    }
+
+    #[test]
+    fn replace_adding_every_to_a_dated_task_keeps_its_date() {
+        let (_tmp, mut service) = service();
+        add(&mut service, "Pay rent due:2026-10-15");
+        add(&mut service, "Call mum due:2026-10-15");
+        replace(&mut service, 1, "Pay rent every:month").unwrap();
+        let want = recurring("2026-10-15", "month", "2026-10-15");
+        assert_eq!(get(&mut service, 1).schedule, want);
+        // Without every:, leaving out due: still removes the date.
+        replace(&mut service, 2, "Call mum").unwrap();
+        assert_eq!(get(&mut service, 2).schedule, Schedule::Unscheduled);
     }
 
     #[test]

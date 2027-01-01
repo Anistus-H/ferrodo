@@ -50,7 +50,7 @@ struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
         let _ = ratatui::try_restore();
-        let _ = execute!(io::stdout(), cursor::Show);
+        let _ = execute!(io::stdout(), cursor::Show, event::DisableBracketedPaste);
     }
 }
 
@@ -90,10 +90,14 @@ impl Screen for TerminalScreen<'_> {
     /// takes the terminal back and redraws everything.
     fn edit_notes(&mut self, initial: &str, name: &str) -> io::Result<update::Edited> {
         ratatui::try_restore()?;
-        execute!(io::stdout(), cursor::Show)?;
+        execute!(io::stdout(), cursor::Show, event::DisableBracketedPaste)?;
         let result = self.editor.edit(initial, name);
         terminal::enable_raw_mode()?;
-        execute!(io::stdout(), terminal::EnterAlternateScreen)?;
+        execute!(
+            io::stdout(),
+            terminal::EnterAlternateScreen,
+            event::EnableBracketedPaste
+        )?;
         // Clears and forces a full redraw at the current size. (Not
         // `clear`, which asks the terminal where the cursor is and fails
         // when no answer comes.)
@@ -138,6 +142,9 @@ pub(crate) fn run(
 
     let terminal = ratatui::try_init().map_err(io_error("cannot set up the terminal"))?;
     let restore = Restore;
+    // A paste arrives as one event, so its line breaks aren't `enter`.
+    execute!(io::stdout(), event::EnableBracketedPaste)
+        .map_err(io_error("cannot set up the terminal"))?;
     let size = terminal
         .size()
         .map_err(io_error("cannot read the terminal size"))?;
@@ -191,6 +198,10 @@ fn event_loop(
             }
             Some(Event::Key(key)) => keymap.resolve(app.mode, key, Instant::now()),
             Some(Event::Resize(width, height)) => Some(Action::Resize(width, height)),
+            Some(Event::Paste(text)) => {
+                update::paste(app, &text, service)?;
+                None
+            }
             Some(_) => None,
         };
         let Some(action) = action else {
@@ -420,6 +431,26 @@ mod tests {
         );
         assert_eq!(edited, Vec::new());
         assert_eq!(message(&app), None);
+    }
+
+    #[test]
+    fn event_loop_pastes_into_the_box() {
+        let (_tmp, mut s) = service();
+        fixture(&mut s);
+        let mut app = app(&mut s);
+        let events = vec![
+            Some(key('a')),
+            Some(Event::Paste("Buy milk\nq".to_string())),
+        ];
+        let mut nothing = |_| {};
+        let mut screen = TestScreen::new(events, &mut nothing);
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            (calls.get() > 2).then_some(0)
+        };
+        event_loop(&mut app, &mut Keymap::default(), &mut s, &mut screen, &stop).unwrap();
+        assert_eq!(app.input.text(), "due:today Buy milk q");
     }
 
     #[test]

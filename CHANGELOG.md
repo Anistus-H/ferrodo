@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `due:today` filled in), `A` adds a subtask, `e` edits the whole line, `n` opens the notes in your
   editor, `d d` deletes, `p` cycles the priority, `>` / `<` nest and un-nest, and `u` undoes. Deleting
   a task with subtasks or completing one with open subtasks asks first; a refused line keeps your
-  text and says why.
+  text and says why. Pasted text goes into the box as one line.
 - Live search in the TUI: `/` filters the current view as you type, with the same words as
   `fdo list`; `esc` clears it.
 

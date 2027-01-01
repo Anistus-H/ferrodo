@@ -88,6 +88,27 @@ impl Input {
         }
     }
 
+    /// Inserts pasted text at the cursor, on one line.
+    /// Line breaks and tabs become spaces; other control characters are
+    /// dropped.
+    pub(crate) fn insert(&mut self, text: &str) -> InputEvent {
+        let text: String = text
+            .chars()
+            .filter_map(|c| match c {
+                '\n' | '\r' | '\t' => Some(' '),
+                c if c.is_control() => None,
+                c => Some(c),
+            })
+            .collect();
+        if text.is_empty() {
+            return InputEvent::Ignored;
+        }
+        let at = self.byte(self.cursor);
+        self.text.insert_str(at, &text);
+        self.cursor += text.chars().count();
+        InputEvent::Changed
+    }
+
     /// The part of the text that fits in `width` columns, scrolled so the
     /// cursor stays inside, and the cursor's column in it.
     pub(crate) fn view(&self, width: usize) -> (String, u16) {
@@ -275,6 +296,16 @@ mod tests {
         release.kind = KeyEventKind::Release;
         assert_eq!(input.handle(release), InputEvent::Ignored);
         assert_eq!(shown(&input), "x|");
+    }
+
+    #[test]
+    fn paste_inserts_at_the_cursor_on_one_line() {
+        let mut input = Input::new("a b");
+        input.handle(key(KeyCode::Left));
+        assert_eq!(input.insert("x\ny\tz\r\n\u{7}"), InputEvent::Changed);
+        assert_eq!(shown(&input), "a x y z  |b");
+        assert_eq!(input.insert(""), InputEvent::Ignored);
+        assert_eq!(input.insert("\u{7}"), InputEvent::Ignored);
     }
 
     #[test]

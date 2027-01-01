@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::service::{TaskService, View};
 use crate::tui::action::{Action, Effect};
 use crate::tui::app::{App, ListLine, Message, Mode, Pane, PickKind, SideItem};
-use crate::tui::input::Input;
+use crate::tui::input::{Input, InputEvent};
 use crate::tui::widgets;
 
 /// The views `1`…`5` open.
@@ -135,6 +135,28 @@ pub(crate) fn update(
         app.detail_scroll = app.detail_scroll.min(widgets::detail_max_scroll(app));
     }
     Ok(effects)
+}
+
+/// Pasted text: into the box or the search line, never run as keys.
+///
+/// # Errors
+///
+/// Database errors while reloading.
+pub(crate) fn paste(app: &mut App, text: &str, service: &mut TaskService) -> Result<()> {
+    let event = match app.mode {
+        Mode::Input(_) => app.input.insert(text),
+        Mode::Search => app.search.insert(text),
+        _ => return Ok(()),
+    };
+    if event == InputEvent::Changed {
+        if app.mode == Mode::Search {
+            app.reload(service)?;
+            scroll_into_view(app);
+        } else {
+            app.input_error = None;
+        }
+    }
+    Ok(())
 }
 
 /// The `@` / `+` picker's actions.
@@ -559,6 +581,25 @@ mod tests {
         s.edit(ids(&[1])[0], "", options).unwrap();
         app.reload(s).unwrap();
         select(app, 1);
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_box_not_the_keys() {
+        let (_tmp, mut s, mut app) = ready();
+        // In the list, pasted text is not a run of commands.
+        paste(&mut app, "xq", &mut s).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(!by_short_id(&mut s, 1).unwrap().status.is_done());
+        run(&mut app, &mut s, &[Action::Add]);
+        paste(&mut app, "Buy milk\nd d", &mut s).unwrap();
+        assert_eq!(app.mode, Mode::Input(crate::tui::app::InputKind::Add));
+        assert_eq!(app.input.text(), "due:today Buy milk d d");
+        run(&mut app, &mut s, &[Action::Cancel]);
+        app.mode = Mode::Normal;
+        open_view(&mut app, View::All, &mut s).unwrap();
+        run(&mut app, &mut s, &[Action::Search]);
+        paste(&mut app, "milk", &mut s).unwrap();
+        assert_eq!(task_ids(&app), [5]);
     }
 
     #[test]

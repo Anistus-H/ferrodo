@@ -185,8 +185,11 @@ pub(crate) struct App {
     pub input_error: Option<String>,
     /// The search (`/`); empty when there is none.
     pub search: Input,
-    /// Why the search doesn't parse yet; the rows are the last good ones.
+    /// Why the search doesn't parse yet; the rows follow the last search
+    /// that did.
     pub search_error: Option<String>,
+    /// The last search that parsed.
+    good_query: String,
     pub picker_query: String,
     pub picker_cursor: usize,
     /// The first help row on screen.
@@ -239,6 +242,7 @@ impl App {
             input_error: None,
             search: Input::default(),
             search_error: None,
+            good_query: String::new(),
             picker_query: String::new(),
             picker_cursor: 0,
             help_scroll: 0,
@@ -363,8 +367,13 @@ impl App {
 
     /// The filter for the view's rows: the search, with `is:all` when `.`
     /// adds the view's done tasks and the search doesn't say `is:` itself.
+    #[cfg(test)]
     pub(crate) fn filter(&self) -> String {
-        let query = self.search.text().trim();
+        self.filter_for(self.search.text().trim())
+    }
+
+    /// [`App::filter`] for `query`.
+    fn filter_for(&self, query: &str) -> String {
         let has_is = query.split_whitespace().any(|word| {
             word.get(..3)
                 .is_some_and(|key| key.eq_ignore_ascii_case("is:"))
@@ -380,6 +389,22 @@ impl App {
     /// adds the ones completed today instead, from the Done view.
     fn adds_done(&self) -> bool {
         self.show_done && !matches!(self.view, View::Done | View::Today)
+    }
+
+    /// The view's rows filtered by `query` (and the Done rows `.` adds in
+    /// Today), and the sidebar's counts.
+    fn load(
+        &self,
+        service: &mut TaskService,
+        query: &str,
+        today_done: bool,
+    ) -> Result<(Vec<Vec<ViewRow>>, Overview)> {
+        let filter = self.filter_for(query);
+        let mut requests = vec![(self.view.clone(), filter.as_str())];
+        if today_done {
+            requests.push((View::Done, query));
+        }
+        service.views_with_overview(&requests)
     }
 
     /// Reads the view's rows and the sidebar's counts again. The selection
@@ -400,24 +425,24 @@ impl App {
         // Done view); elsewhere, the view's own done tasks (`is:all`).
         let today_done = self.show_done && self.view == View::Today;
         let adds_done = self.adds_done();
-        let filter = self.filter();
         let query = self.search.text().trim().to_string();
-        let mut requests = vec![(self.view.clone(), filter.as_str())];
-        if today_done {
-            requests.push((View::Done, query.as_str()));
-        }
-        let (results, overview) = match service.views_with_overview(&requests) {
-            Ok(found) => found,
-            // A search that doesn't parse yet keeps the last good rows.
+        let (results, overview) = match self.load(service, &query, today_done) {
+            Ok(found) => {
+                self.good_query = query;
+                self.search_error = None;
+                found
+            }
+            // A search that doesn't parse yet filters with the last one
+            // that did, so the rows and counts still follow every change.
             Err(err @ (Error::InvalidToken { .. } | Error::MultipleTokens { .. }))
                 if !query.is_empty() =>
             {
                 self.search_error = Some(err.to_string());
-                return Ok(());
+                let good = self.good_query.clone();
+                self.load(service, &good, today_done)?
             }
             Err(err) => return Err(err),
         };
-        self.search_error = None;
         let mut results = results.into_iter();
         let mut rows = results.next().unwrap_or_default();
         if let Some(done) = results.next() {
