@@ -46,6 +46,13 @@ pub struct TaskDraft {
 /// - [`Error::InvalidTitle`](crate::Error::InvalidTitle) for a title over
 ///   500 characters or with control or invisible formatting characters.
 pub fn parse_quick_add(input: &str, today: Date) -> Result<TaskDraft> {
+    parse_line(input, today).map(|(draft, _)| draft)
+}
+
+/// [`parse_quick_add`], and whether `due:` was written (rather than implied
+/// by `every:`). The TUI edit box needs the difference: leaving out `due:`
+/// there means removing the date.
+pub(crate) fn parse_line(input: &str, today: Date) -> Result<(TaskDraft, bool)> {
     let mut words = Vec::new();
     let mut project = None;
     let mut tags = BTreeSet::new();
@@ -75,6 +82,7 @@ pub fn parse_quick_add(input: &str, today: Date) -> Result<TaskDraft> {
         }
     }
 
+    let due_written = due.is_some();
     let due = match (due, every) {
         (Some((date, _)), _) => Some(date),
         (None, Some((rule, word))) => {
@@ -88,14 +96,15 @@ pub fn parse_quick_add(input: &str, today: Date) -> Result<TaskDraft> {
         (None, None) => None,
     };
 
-    Ok(TaskDraft {
+    let draft = TaskDraft {
         title: title(&words.join(" "))?,
         project: project.map(|(name, _)| name),
         tags,
         priority: priority.map(|(p, _)| p),
         due,
         every: every.map(|(rule, _)| rule),
-    })
+    };
+    Ok((draft, due_written))
 }
 
 /// Stores the first value of a field (with the word it came from) and
