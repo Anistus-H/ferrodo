@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-02
+
 ### Added
 
 - A full-screen terminal UI: run `fdo` (or `fdo tui`) to browse your views, projects and tags,
@@ -71,6 +73,7 @@ The first release: the complete command line. A full-screen terminal UI is plann
 - Shell completions (`fdo completions bash|zsh|fish|elvish`) and a man page (`fdo man`).
 - Prebuilt Linux binaries (x86_64, arm64, static musl) with a one-line installer.
 
-[Unreleased]: https://github.com/Anistus-H/ferrodo/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Anistus-H/ferrodo/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Anistus-H/ferrodo/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Anistus-H/ferrodo/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Anistus-H/ferrodo/releases/tag/v0.1.0
