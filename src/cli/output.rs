@@ -11,7 +11,7 @@ use super::table::{Cell, Line, Table};
 use crate::model::{Priority, RecurRule, ShortId, Task, Unit, WeekdaySet};
 use crate::service::{
     CompleteReport, DeleteReport, EditReport, RenameOutcome, RenameReport, ReopenReport,
-    TaskDetail, ViewRow,
+    TaskDetail, ViewRow, matched_count,
 };
 
 use super::commands::Output;
@@ -203,7 +203,7 @@ fn summary(rows: &[ViewRow], layout: Layout, today: Date) -> String {
                 .map(|(sub, _)| sub)
         }))
         .collect();
-    let mut parts = vec![count(tasks.len(), "task")];
+    let mut parts = vec![count(matched_count(rows), "task")];
     if !done_view {
         let open_due = |due_on: &dyn Fn(Date) -> bool| {
             tasks
@@ -405,7 +405,7 @@ fn row_title(row: &ViewRow, layout: Layout) -> Cell {
 
 /// The date an Upcoming row is listed under: its due date, or for a context
 /// row the earliest due date of its subtasks.
-fn upcoming_date(row: &ViewRow) -> Option<Date> {
+pub(crate) fn upcoming_date(row: &ViewRow) -> Option<Date> {
     if row.context {
         row.subtasks
             .iter()
@@ -418,7 +418,7 @@ fn upcoming_date(row: &ViewRow) -> Option<Date> {
 
 /// `Sat Oct 10 (tomorrow)`, `Mon Oct 12`, `Tue Jan 05 2027`: the weekday,
 /// unless the date `format` shows one already, then the date in `format`.
-fn date_heading(date: Date, today: Date, format: &str) -> String {
+pub(crate) fn date_heading(date: Date, today: Date, format: &str) -> String {
     let mut text = format::date(date, today, format);
     if !format::shows(format, "aAuw") {
         text = format!("{} {text}", date.strftime("%a"));
@@ -533,7 +533,7 @@ fn field(lines: &mut Vec<String>, color: bool, label: &str, value: &str) {
 
 /// `Oct 04 (5 days overdue)`, `(today)`, `(tomorrow)`, `(in 3 days)`; just
 /// the date for a done task.
-fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
+pub(crate) fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
     let date = format::date(due, today, format);
     if done {
         return date;
@@ -550,7 +550,7 @@ fn due_in_detail(due: Date, today: Date, done: bool, format: &str) -> String {
 }
 
 /// `every day`, `every 2 weeks`, `every weekday`, `every mon, thu`.
-fn repeat_words(rule: RecurRule) -> String {
+pub(crate) fn repeat_words(rule: RecurRule) -> String {
     match rule {
         RecurRule::Every(interval) => {
             let unit = match interval.unit() {
@@ -583,7 +583,7 @@ fn time(at: jiff::Timestamp, today: Date, tz: &TimeZone, format: &str) -> String
 /// Notes as written, except control and invisible formatting characters
 /// (other than newline and tab), shown as `\u{1b}` so they can't move the
 /// cursor, recolor the terminal or hide text.
-fn escape_controls(text: &str) -> String {
+pub(crate) fn escape_controls(text: &str) -> String {
     text.chars()
         .map(|c| {
             if format::is_hidden(c) {

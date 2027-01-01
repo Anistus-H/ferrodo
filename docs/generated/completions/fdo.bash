@@ -82,6 +82,9 @@ _fdo() {
             fdo,today)
                 cmd="fdo__subcmd__today"
                 ;;
+            fdo,tui)
+                cmd="fdo__subcmd__tui"
+                ;;
             fdo,undo)
                 cmd="fdo__subcmd__undo"
                 ;;
@@ -172,6 +175,9 @@ _fdo() {
             fdo__subcmd__help,today)
                 cmd="fdo__subcmd__help__subcmd__today"
                 ;;
+            fdo__subcmd__help,tui)
+                cmd="fdo__subcmd__help__subcmd__tui"
+                ;;
             fdo__subcmd__help,undo)
                 cmd="fdo__subcmd__help__subcmd__undo"
                 ;;
@@ -224,7 +230,7 @@ _fdo() {
 
     case "${cmd}" in
         fdo)
-            opts="-q -h -V --db --config --quiet --color --help --version add note edit done reopen delete rm list ls today upcoming inbox show projects tags project tag undo export import completions man config help"
+            opts="-q -h -V --db --config --quiet --color --help --version add note edit done reopen delete rm list ls today upcoming inbox show projects tags project tag undo export import completions man tui config help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -608,7 +614,7 @@ _fdo() {
             return 0
             ;;
         fdo__subcmd__help)
-            opts="add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man config help"
+            opts="add note edit done reopen delete list today upcoming inbox show projects tags project tag undo export import completions man tui config help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -958,6 +964,20 @@ _fdo() {
             return 0
             ;;
         fdo__subcmd__help__subcmd__today)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        fdo__subcmd__help__subcmd__tui)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -1427,6 +1447,32 @@ _fdo() {
             ;;
         fdo__subcmd__today)
             opts="-q -h --json --db --config --quiet --color --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --db)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --color)
+                    COMPREPLY=($(compgen -W "auto always never" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        fdo__subcmd__tui)
+            opts="-q -h --db --config --quiet --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A full-screen terminal UI: run `fdo` (or `fdo tui`) to browse your views, projects and tags,
+  fold subtasks, read a task's details, group by project and show tags or done tasks. It draws in
+  graphite and steel blue (your terminal's own colours if it can't show 24-bit colour) and picks up
+  changes made from the command line within a second. Changing tasks from it comes next.
+
 ## [0.1.1] - 2027-01-01
 
 ### Added

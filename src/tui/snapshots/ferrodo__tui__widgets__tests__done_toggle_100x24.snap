@@ -1,0 +1,28 @@
+---
+source: src/tui/widgets.rs
+expression: draw(&app).backend()
+---
+"╭ Views ─────────────╮╭ Inbox (1 + 2 done) ────────────────────────────────────────────────────────╮"
+"│   Today          2 ││▌  ○ Buy milk                                                               │"
+"│   Upcoming       3 ││                                                                            │"
+"│ ▌ Inbox          1 ││ done                                                                       │"
+"│   All            6 ││   ✓ Call the bank                                                    today │"
+"│   Done             ││   ✓ Old chore                                                    yesterday │"
+"│ PROJECTS           ││                                                                            │"
+"│   home           1 ││                                                                            │"
+"│   travel         1 ││                                                                            │"
+"│   work           3 ││                                                                            │"
+"│ TAGS               ││                                                                            │"
+"│   +backend       1 ││                                                                            │"
+"│   +trip          1 ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"╰────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯"
+" NORMAL  1/3   showing done tasks · . to hide                                         done   ? help "

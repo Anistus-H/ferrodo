@@ -301,6 +301,9 @@ pub(crate) enum Command {
     /// Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1
     Man,
 
+    /// Open the full-screen TUI (also plain fdo)
+    Tui,
+
     /// Show, create or check the config file
     Config {
         #[command(subcommand)]

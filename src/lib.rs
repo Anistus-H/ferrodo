@@ -13,5 +13,6 @@ pub mod parse;
 pub mod recur;
 pub mod service;
 pub mod store;
+pub(crate) mod tui;
 
 pub use error::{Error, Result};

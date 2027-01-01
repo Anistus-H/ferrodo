@@ -49,6 +49,7 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand import 'Read an export file into the list (newer edits win), or replace the list with it (--replace --yes)'
             cand completions 'Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo'
             cand man 'Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1'
+            cand tui 'Open the full-screen TUI (also plain fdo)'
             cand config 'Show, create or check the config file'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
@@ -314,6 +315,15 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand -h 'Print help'
             cand --help 'Print help'
         }
+        &'fdo;tui'= {
+            cand --db 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]'
+            cand --config 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]'
+            cand --color 'Color the output: auto (when printing to a terminal and NO_COLOR is unset), always, never'
+            cand -q 'Don''t print success messages or notes (errors and warnings still print)'
+            cand --quiet 'Don''t print success messages or notes (errors and warnings still print)'
+            cand -h 'Print help'
+            cand --help 'Print help'
+        }
         &'fdo;config'= {
             cand --db 'The database file [env: FERRODO_DB] [default: ~/.local/share/ferrodo/ferrodo.db]'
             cand --config 'The config file [env: FERRODO_CONFIG] [default: $XDG_CONFIG_HOME/ferrodo/config.toml]'
@@ -390,6 +400,7 @@ set edit:completion:arg-completer[fdo] = {|@words|
             cand import 'Read an export file into the list (newer edits win), or replace the list with it (--replace --yes)'
             cand completions 'Print a shell completion script, e.g. fdo completions bash > ~/.local/share/bash-completion/completions/fdo'
             cand man 'Print the man page (roff), e.g. fdo man > ~/.local/share/man/man1/fdo.1'
+            cand tui 'Open the full-screen TUI (also plain fdo)'
             cand config 'Show, create or check the config file'
             cand help 'Print this message or the help of the given subcommand(s)'
         }
@@ -438,6 +449,8 @@ set edit:completion:arg-completer[fdo] = {|@words|
         &'fdo;help;completions'= {
         }
         &'fdo;help;man'= {
+        }
+        &'fdo;help;tui'= {
         }
         &'fdo;help;config'= {
             cand path 'Show where the config file and the database are'

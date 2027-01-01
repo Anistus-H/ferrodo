@@ -29,7 +29,7 @@ pub use delete::DeleteReport;
 pub use edit::{EditOptions, EditReport};
 pub use import::{ImportMode, ImportReport};
 pub use rename::{RenameOutcome, RenameReport};
-pub use views::{TaskDetail, View, ViewRow};
+pub use views::{Overview, TaskDetail, View, ViewRow, matched_count};
 
 /// Settings that change how the service behaves (from the config file).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +135,16 @@ impl TaskService {
     #[must_use]
     pub fn today(&self) -> jiff::civil::Date {
         self.clock.today()
+    }
+
+    /// Changes when another process commits to the database (see
+    /// [`Store::data_version`]).
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub fn data_version(&mut self) -> Result<i64> {
+        self.store.data_version()
     }
 
     /// Undoes the last operation, made here or by another `fdo`. Returns its
@@ -332,6 +342,87 @@ pub(crate) mod test_support {
     pub(crate) fn tag_named(service: &mut TaskService, name: &str) -> Option<Tag> {
         let name = TagName::new(name).unwrap();
         service.store.read(|r| r.tag_by_name(&name)).unwrap()
+    }
+
+    /// Seeds the spec's 10,000 live tasks (§15.4) plus 500 deleted ones:
+    /// 10 projects, 20 tags, every priority, due dates around today, done
+    /// tasks and subtasks.
+    pub(crate) fn seed_10k(s: &mut TaskService) -> (ProjectName, TagName) {
+        use crate::model::{Priority, Schedule, TaskId, Title};
+        use crate::service::{ensure_tag, project_ref};
+        use jiff::{SignedDuration, ToSpan};
+
+        let today = d("2026-10-09");
+        let op = s.operation("seed", s.clock.moment());
+        s.store
+            .write(&op, |w| {
+                let mut projects = Vec::new();
+                for p in 0..10 {
+                    let name = ProjectName::new(&format!("project{p}")).unwrap();
+                    projects.push(project_ref(w, &name, now())?);
+                }
+                let tags: Vec<TagName> = (0..20)
+                    .map(|t| TagName::new(&format!("tag{t}")).unwrap())
+                    .collect();
+                for name in &tags {
+                    ensure_tag(w, name, now())?;
+                }
+                let mut tops: Vec<Task> = Vec::new();
+                for i in 0..10_500_u64 {
+                    let created = now()
+                        .checked_sub(SignedDuration::from_secs(20_000 - i.cast_signed()))
+                        .unwrap();
+                    let due = (i % 5 != 0).then(|| {
+                        let offset = (i * 37 % 91).cast_signed() - 30;
+                        today.checked_add(offset.days()).unwrap()
+                    });
+                    let mut task = Task {
+                        id: TaskId::from_parts(created, u128::from(i)),
+                        short_id: w.next_short_id()?,
+                        title: Title::new(&format!("task {i}")).unwrap(),
+                        notes: (i % 10 == 0).then(|| format!("notes for task {i}")),
+                        status: Status::Open,
+                        priority: [
+                            None,
+                            Some(Priority::Low),
+                            Some(Priority::Med),
+                            Some(Priority::High),
+                        ][usize::try_from(i / 3 % 4).unwrap()],
+                        schedule: due.map_or(Schedule::Unscheduled, Schedule::Due),
+                        project: (i % 3 != 0)
+                            .then(|| projects[usize::try_from(i / 7 % 10).unwrap()].clone()),
+                        tags: (0..i % 4)
+                            .map(|k| tags[usize::try_from((i * 7 + k * 3) % 20).unwrap()].clone())
+                            .collect(),
+                        parent: None,
+                        created_at: created,
+                        updated_at: created,
+                        deleted_at: (i >= 10_000).then_some(created),
+                    };
+                    let parent = (i % 5 == 1 && i < 10_000 && !tops.is_empty())
+                        .then(|| &tops[usize::try_from(i * 13).unwrap() % tops.len()]);
+                    let done = i % 4 == 0 || parent.is_some_and(|p| p.status.is_done());
+                    if done {
+                        task.status = Status::Done {
+                            completed_at: created,
+                        };
+                    }
+                    if let Some(parent) = parent {
+                        task.parent = Some(parent.id);
+                        task.project.clone_from(&parent.project);
+                    }
+                    w.insert_task(&task)?;
+                    if task.parent.is_none() && task.deleted_at.is_none() {
+                        tops.push(task);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        (
+            ProjectName::new("project1").unwrap(),
+            TagName::new("tag1").unwrap(),
+        )
     }
 
     /// A service with these settings (the default one is `service()`).

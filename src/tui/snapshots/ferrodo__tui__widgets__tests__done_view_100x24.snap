@@ -1,0 +1,28 @@
+---
+source: src/tui/widgets.rs
+expression: draw(&app).backend()
+---
+"╭ Views ─────────────╮╭ Done (3) ──────────────────────────────────────────────────────────────────╮"
+"│   Today          2 ││▌  ○ Write tests 1/2                                        work            │"
+"│   Upcoming       3 ││   └ ✓ unit                                                           today │"
+"│   Inbox          1 ││   ✓ Call the bank                                                    today │"
+"│   All            6 ││   ✓ Old chore                                                    yesterday │"
+"│ ▌ Done             ││                                                                            │"
+"│ PROJECTS           ││                                                                            │"
+"│   home           1 ││                                                                            │"
+"│   travel         1 ││                                                                            │"
+"│   work           3 ││                                                                            │"
+"│ TAGS               ││                                                                            │"
+"│   +backend       1 ││                                                                            │"
+"│   +trip          1 ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"│                    ││                                                                            │"
+"╰────────────────────╯╰────────────────────────────────────────────────────────────────────────────╯"
+" NORMAL  1/4                                                                                 ? help "
