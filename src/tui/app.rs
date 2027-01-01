@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::cli::output::{date_heading, upcoming_date};
 use crate::error::Result;
@@ -71,6 +72,25 @@ pub(crate) enum ListLine {
     },
 }
 
+/// Where each pane is on screen, from the last layout. Kept in the state
+/// so a later version can tell what a mouse click hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Areas {
+    pub sidebar: Option<Rect>,
+    pub list: Rect,
+    pub detail: Option<Rect>,
+    pub status: Rect,
+}
+
+/// The sidebar's width.
+const SIDEBAR_WIDTH: u16 = 22;
+/// Below this width the detail pane hides (spec §13.1).
+const DETAIL_MIN_WIDTH: u16 = 110;
+/// Below this width the sidebar hides.
+const SIDEBAR_MIN_WIDTH: u16 = 60;
+/// The smallest screen the TUI draws on.
+pub(crate) const MIN_SIZE: (u16, u16) = (40, 10);
+
 /// How the TUI shows things, decided at startup.
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
@@ -113,6 +133,7 @@ pub(crate) struct App {
     pub picker_cursor: usize,
     /// The terminal's width and height.
     pub size: (u16, u16),
+    pub areas: Areas,
     pub today: Date,
     pub options: Options,
     /// The database's data version at the last reload.
@@ -150,12 +171,112 @@ impl App {
             picker_query: String::new(),
             picker_cursor: 0,
             size,
+            areas: Areas::default(),
             today: service.today(),
             options,
             data_version: 0,
         };
+        app.layout();
         app.reload(service)?;
         Ok(app)
+    }
+
+    /// Whether the screen is below 40×10, where only a message shows.
+    pub(crate) fn too_small(&self) -> bool {
+        self.size.0 < MIN_SIZE.0 || self.size.1 < MIN_SIZE.1
+    }
+
+    /// Whether the sidebar shows: `[` decides, else the width.
+    pub(crate) fn show_sidebar(&self) -> bool {
+        self.sidebar_override
+            .unwrap_or(self.size.0 >= SIDEBAR_MIN_WIDTH)
+    }
+
+    /// Whether the detail pane shows: `]` decides, else the width.
+    pub(crate) fn show_detail(&self) -> bool {
+        self.detail_override
+            .unwrap_or(self.size.0 >= DETAIL_MIN_WIDTH)
+    }
+
+    /// The visible panes, left to right.
+    pub(crate) fn panes(&self) -> Vec<Pane> {
+        let mut panes = Vec::with_capacity(3);
+        if self.show_sidebar() {
+            panes.push(Pane::Sidebar);
+        }
+        panes.push(Pane::List);
+        if self.show_detail() {
+            panes.push(Pane::Detail);
+        }
+        panes
+    }
+
+    /// Works out [`App::areas`] from the size and the visible panes, and
+    /// moves the focus off a pane that is no longer shown.
+    pub(crate) fn layout(&mut self) {
+        let screen = Rect::new(0, 0, self.size.0, self.size.1);
+        let status_height = if self.options.theme.modern { 1 } else { 2 };
+        let [main, status] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(status_height)]).areas(screen);
+        let panes = self.panes();
+        let detail_width = (self.size.0 * 32 / 100).clamp(30, 52);
+        let constraints = panes.iter().map(|pane| match pane {
+            Pane::Sidebar => Constraint::Length(SIDEBAR_WIDTH),
+            Pane::List => Constraint::Min(20),
+            Pane::Detail => Constraint::Length(detail_width),
+        });
+        let mut rects = Layout::horizontal(constraints).split(main).to_vec();
+        if !self.options.theme.modern {
+            // The plain look shares one border column between neighbours.
+            for rect in rects.iter_mut().skip(1) {
+                rect.x = rect.x.saturating_sub(1);
+                rect.width += 1;
+            }
+        }
+        let mut areas = Areas {
+            status,
+            ..Areas::default()
+        };
+        for (pane, rect) in panes.iter().zip(rects) {
+            match pane {
+                Pane::Sidebar => areas.sidebar = Some(rect),
+                Pane::List => areas.list = rect,
+                Pane::Detail => areas.detail = Some(rect),
+            }
+        }
+        self.areas = areas;
+        if !panes.contains(&self.focus) {
+            self.focus = Pane::List;
+        }
+    }
+
+    /// How many list lines fit inside the list pane's border.
+    pub(crate) fn list_height(&self) -> usize {
+        usize::from(self.areas.list.height.saturating_sub(2))
+    }
+
+    /// The picker's entries: the projects or tags with open tasks whose
+    /// name contains the query (ignoring case), with their counts.
+    pub(crate) fn picker_items(&self) -> Vec<(View, usize)> {
+        let query = self.picker_query.to_lowercase();
+        let hit = |name: &str| name.to_lowercase().contains(&query);
+        match self.mode {
+            Mode::Picker(PickKind::Project) => self
+                .overview
+                .projects
+                .iter()
+                .filter(|(p, _)| hit(p.name.as_str()))
+                .map(|(p, n)| (View::Project(p.name.clone()), *n))
+                .collect(),
+            Mode::Picker(PickKind::Tag) => self
+                .overview
+                .tags
+                .iter()
+                .filter(|(t, _)| hit(t.as_str()))
+                .map(|(t, n)| (View::Tag(t.clone()), *n))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Reads the view's rows and the sidebar's counts again. The selection
@@ -369,14 +490,15 @@ fn group_key(row: &ViewRow) -> (bool, String) {
     }
 }
 
+/// Fixtures shared by the TUI's test modules.
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixture {
     use super::*;
     use crate::model::{ShortId, Status};
     use crate::service::test_support::*;
     use crate::tui::theme::Theme;
 
-    fn options() -> Options {
+    pub(crate) fn options() -> Options {
         Options {
             date_format: "%b %d".to_string(),
             tz: TimeZone::UTC,
@@ -384,7 +506,7 @@ mod tests {
         }
     }
 
-    fn ids(list: &[u64]) -> Vec<ShortId> {
+    pub(crate) fn ids(list: &[u64]) -> Vec<ShortId> {
         list.iter().map(|&n| ShortId::new(n).unwrap()).collect()
     }
 
@@ -392,7 +514,7 @@ mod tests {
     /// 1 overdue @work +backend p:h; 2 today @work with 3 (done) and 4 (Oct
     /// 15) under it; 5 inbox; 6 done today; 7 @home Oct 12; 8 @travel +trip
     /// Oct 11; 9 done yesterday, due Oct 01.
-    fn fixture(s: &mut TaskService) {
+    pub(crate) fn fixture(s: &mut TaskService) {
         add(s, "Fix login bug @work +backend p:h due:2026-10-04");
         add(s, "Write tests @work due:today");
         add_under(s, "unit", 2).unwrap();
@@ -410,12 +532,12 @@ mod tests {
         save(s, &old);
     }
 
-    fn app(s: &mut TaskService) -> App {
+    pub(crate) fn app(s: &mut TaskService) -> App {
         App::new(s, options(), (120, 30)).unwrap()
     }
 
     /// The short IDs of the task lines, in order.
-    fn task_ids(app: &App) -> Vec<u64> {
+    pub(crate) fn task_ids(app: &App) -> Vec<u64> {
         app.lines()
             .iter()
             .filter_map(|line| match line {
@@ -429,7 +551,7 @@ mod tests {
             .collect()
     }
 
-    fn headings(app: &App) -> Vec<String> {
+    pub(crate) fn headings(app: &App) -> Vec<String> {
         app.lines()
             .into_iter()
             .filter_map(|line| match line {
@@ -439,15 +561,23 @@ mod tests {
             .collect()
     }
 
-    fn open(app: &mut App, s: &mut TaskService, view: View) {
+    pub(crate) fn open(app: &mut App, s: &mut TaskService, view: View) {
         app.view = view;
         app.list_cursor = 0;
         app.reload(s).unwrap();
     }
 
-    fn select(app: &mut App, id: u64) {
+    pub(crate) fn select(app: &mut App, id: u64) {
         app.list_cursor = task_ids(app).iter().position(|&n| n == id).unwrap();
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::*;
+    use super::*;
+    use crate::model::Status;
+    use crate::service::test_support::*;
 
     #[test]
     fn new_opens_today_with_focus_on_the_list() {
